@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from .audit import log_operation
 from .keychain import PasskeyError, get_entry, save_entry
-from .models import Entry, is_valid_name
+from .models import VALID_POLICIES, Entry, is_policy_downgrade, is_valid_name
 
 
 def _check_file_permissions(path: Path, allow_insecure: bool = False) -> None:
@@ -19,7 +19,16 @@ def _check_file_permissions(path: Path, allow_insecure: bool = False) -> None:
 
 
 def _handle_existing(
-    name: str, new_fields: dict[str, str], mode: str, source: str, dry_run: bool = False
+    name: str,
+    new_fields: dict[str, str],
+    mode: str,
+    source: str,
+    dry_run: bool = False,
+    *,
+    incoming_policy: str | None = None,
+    incoming_config: dict[str, str] | None = None,
+    remediation_command: str | None = None,
+    downgrade_state: dict[str, bool] | None = None,
 ) -> tuple[bool, str]:
     """Handle importing when entry already exists.
 
@@ -41,7 +50,14 @@ def _handle_existing(
     if not existing:
         # New entry
         if not dry_run:
-            entry = Entry(name=name, fields=new_fields, source=source)
+            pol = incoming_policy if incoming_policy in VALID_POLICIES else "allow"
+            entry = Entry(
+                name=name,
+                fields=new_fields,
+                config=dict(incoming_config or {}),
+                source=source,
+                policy=pol,
+            )
             save_entry(entry)
         return True, "created"
 
@@ -50,16 +66,38 @@ def _handle_existing(
         return False, "skipped (exists)"
 
     elif mode == "overwrite":
+        target_pol = (
+            incoming_policy if incoming_policy in VALID_POLICIES else existing.policy
+        )
         if not dry_run:
+            if is_policy_downgrade(existing.policy, target_pol):
+                already_ok = bool(downgrade_state and downgrade_state.get("approved"))
+                if not already_ok:
+                    from .auth import authorize_policy_change
+
+                    authorize_policy_change(
+                        existing.policy,
+                        target_pol,
+                        target_label=f"entry '{name}'",
+                        entry_name=name,
+                        remediation_command=remediation_command
+                        or f"passkey policy {name} {target_pol}",
+                    )
+                    if downgrade_state is not None:
+                        downgrade_state["approved"] = True
+            merged_cfg = dict(existing.config)
+            if incoming_config:
+                merged_cfg.update(incoming_config)
             entry = Entry(
                 name=name,
                 fields=new_fields,
-                config=dict(existing.config),  # Preserve config
+                config=merged_cfg,  # Preserve config
                 created=existing.created,  # Preserve original created
                 source=source,
-                policy=existing.policy,  # Preserve access policy
+                last_rotated=existing.last_rotated,  # Preserve rotation timestamp
+                policy=target_pol,
             )
-            save_entry(entry)
+            save_entry(entry, is_update=True)
         return True, "overwritten"
 
     elif mode == "merge":
@@ -121,6 +159,7 @@ def import_passkey(
     created = 0
     updated = 0
     skipped = 0
+    downgrade_state: dict[str, bool] = {"approved": False}
 
     for entry_data in entries:
         name = entry_data.get("name")
@@ -135,7 +174,19 @@ def import_passkey(
             skipped += 1
             continue
 
-        processed, status = _handle_existing(name, fields, mode, "import", dry_run)
+        raw_cfg = entry_data.get("config")
+        raw_pol = entry_data.get("policy")
+        processed, status = _handle_existing(
+            name,
+            fields,
+            mode,
+            "import",
+            dry_run,
+            incoming_policy=raw_pol if isinstance(raw_pol, str) else None,
+            incoming_config=raw_cfg if isinstance(raw_cfg, dict) else None,
+            remediation_command=f"passkey import {file_path} --mode {mode}",
+            downgrade_state=downgrade_state,
+        )
 
         print(f"  {name}: {status}")
 

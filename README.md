@@ -19,7 +19,7 @@ Store API keys and credentials in your native OS Keychain (`macOS Keychain`, `Wi
 
 ---
 
-> **Positioning:** `passkey-mcp` is a local OS-keychain secret injector—**not** a team password manager, shared cloud vault, or 1Password replacement. No cloud sync, no background daemon, no telemetry. Alpha (`0.9.x`).
+> **Positioning:** `passkey-mcp` is a local OS-keychain secret injector—**not** a team password manager, shared cloud vault, or 1Password replacement. No cloud sync, no background daemon, no telemetry. Alpha (`0.10.x`).
 
 ## How It Works
 
@@ -136,9 +136,11 @@ First-run onboarding (`passkey`) lets you choose your global `default-policy` (`
 # Switch all CLI/agent entries to 1-tap Session Touch ID while keeping background MCP servers headless
 passkey policy --all session --exclude-mcp --yes
 
-# Or switch everything to zero-prompt YOLO mode (and back anytime)
+# Or switch everything to zero-prompt YOLO mode (requires 1 Touch ID tap on policy relaxation; blocked for AI agents)
 passkey policy --all allow --yes
 ```
+
+> **Asymmetric Policy Step-Up:** Tightening policies (`allow -> session`, `session -> prompt`) requires zero prompts, while relaxing any entry or `default-policy` (`prompt -> session/allow`, `session -> allow`) is hard-blocked (`POLICY_DOWNGRADE_FORBIDDEN`) for AI agents/MCP and requires 1-tap Touch ID / OS auth in your terminal.
 
 ### 4. Zero-Config Repo Execution (`passkey project init` + `passkey exec`)
 

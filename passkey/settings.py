@@ -235,6 +235,14 @@ def cmd_config(
                 f"Invalid policy '{value}'. Expected one of: {', '.join(sorted(VALID_POLICIES))}",
                 error_code="INVALID_USAGE",
             )
+        from .auth import authorize_policy_change
+
+        authorize_policy_change(
+            get_default_policy(),
+            norm_pol,
+            target_label="default-policy",
+            remediation_command=f"passkey config default-policy {norm_pol}",
+        )
         parsed = norm_pol
     else:
         try:

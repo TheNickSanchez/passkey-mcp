@@ -452,7 +452,8 @@ def passkey_request_secret(
     Args:
         entry_name: Keychain entry name to create or update (e.g., "stripe_dev")
         fields: Environment variable / field names to capture (max 10)
-        policy: Optional access policy ('allow', 'session', or 'prompt'; defaults to default-policy)
+        policy: Optional access policy ('allow', 'session', or 'prompt'; defaults to default-policy;
+            policy relaxations below an existing entry's policy or default-policy are rejected)
         hint: Optional short hint shown in the dialog (e.g., where to find the key)
         reason: Optional error/expiry reason (e.g., "401 Unauthorized: token expired")
         timeout: Seconds to wait before timing out (5-300, default: 120)
@@ -485,6 +486,7 @@ def passkey_request_secret(
             reason=reason,
             timeout=timeout,
             overwrite=overwrite,
+            forbid_downgrade=True,
         )
     except PasskeyError as e:
         return e.to_error_dict()

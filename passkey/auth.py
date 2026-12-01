@@ -338,3 +338,63 @@ def require_auth(operation: str = "access secrets") -> None:
             f"Authentication required to {operation}. Authentication failed or was cancelled.",
             error_code="BIOMETRIC_DENIED",
         )
+
+
+def authorize_policy_change(
+    baseline_policy: str,
+    new_policy: str,
+    *,
+    target_label: str,
+    entry_name: str | None = None,
+    remediation_command: str | None = None,
+    forbid_downgrade: bool = False,
+) -> bool:
+    """Enforce asymmetric step-up authentication and agent blocks on policy downgrades.
+
+    - Tightening or same-level updates (allow -> session/prompt, session -> prompt):
+      returns False immediately with 0 prompts.
+    - Any downgrade (session -> allow, prompt -> session/allow) from an AI agent,
+      --no-input session, or MCP tool (forbid_downgrade=True):
+      logs policy_denied and raises PasskeyError(error_code="POLICY_DOWNGRADE_FORBIDDEN")
+      with 0 OS prompts.
+    - Any downgrade from a human CLI session (even under env -i):
+      unconditionally calls authenticate(...) once; logs policy_denied and raises
+      PasskeyError(error_code="BIOMETRIC_DENIED") if denied/cancelled.
+    """
+    from .models import is_policy_downgrade
+
+    if not is_policy_downgrade(baseline_policy, new_policy):
+        return False
+
+    from .audit import log_operation
+    from .interactive import is_untrusted_agent_caller
+
+    if forbid_downgrade or is_untrusted_agent_caller():
+        log_operation("policy_denied", entry_name, success=False)
+        rem_cmd = remediation_command or (
+            f"passkey policy {entry_name} {new_policy}"
+            if entry_name
+            else f"passkey config default-policy {new_policy}"
+        )
+        raise PasskeyError(
+            f"Policy downgrade ({baseline_policy} -> {new_policy}) on {target_label} "
+            "is forbidden for AI agents and headless '--no-input' sessions. "
+            f"Ask the user to run '{rem_cmd}' directly in their terminal.",
+            error_code="POLICY_DOWNGRADE_FORBIDDEN",
+            entry=entry_name,
+            remediation_command=rem_cmd,
+        )
+
+    approved = authenticate(
+        f"Passkey: downgrade {target_label} policy ({baseline_policy} -> {new_policy})"
+    )
+    if not approved:
+        log_operation("policy_denied", entry_name, success=False)
+        raise PasskeyError(
+            f"Authentication required to downgrade {target_label} policy "
+            f"({baseline_policy} -> {new_policy}). Authentication failed or was cancelled.",
+            error_code="BIOMETRIC_DENIED",
+            entry=entry_name,
+            remediation_command=remediation_command,
+        )
+    return True

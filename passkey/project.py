@@ -51,15 +51,31 @@ def _fallback_trust_key_path() -> Path:
 
 def _get_or_create_trust_hmac_key() -> bytes:
     """Load or generate 32-byte trust HMAC key in OS keyring (with 0o600 file fallback)."""
+    key_file = _fallback_trust_key_path()
     try:
         stored = keyring.get_password(TRUST_HMAC_SERVICE, TRUST_HMAC_KEY_NAME)
-        if stored and len(stored) >= 64:
-            return bytes.fromhex(stored.strip())
-        new_hex = secrets.token_hex(32)
+        if stored and len(stored.strip()) >= 64:
+            key_bytes = bytes.fromhex(stored.strip())
+            if key_file.exists():
+                with contextlib.suppress(OSError):
+                    key_file.unlink()
+            return key_bytes
+
+        adopted_hex: str | None = None
+        if key_file.exists():
+            with contextlib.suppress(OSError, ValueError):
+                cand = key_file.read_text(encoding="utf-8").strip()
+                if len(cand) >= 64:
+                    bytes.fromhex(cand)
+                    adopted_hex = cand
+
+        new_hex = adopted_hex or secrets.token_hex(32)
         keyring.set_password(TRUST_HMAC_SERVICE, TRUST_HMAC_KEY_NAME, new_hex)
+        if key_file.exists():
+            with contextlib.suppress(OSError):
+                key_file.unlink()
         return bytes.fromhex(new_hex)
     except (KeyringError, ValueError) as e:
-        key_file = _fallback_trust_key_path()
         if key_file.exists():
             try:
                 return bytes.fromhex(key_file.read_text(encoding="utf-8").strip())

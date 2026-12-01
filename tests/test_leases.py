@@ -132,3 +132,52 @@ class TestEntryPolicyAndScopedLeases:
         grant_lease("k8s_prod", ttl="5m")
         assert revoke_lease("k8s_prod") == 1
         assert list_leases() == []
+
+    def test_expired_stale_hmac_self_heals_while_active_tampered_fails_and_revoke_all_recovers(
+        self, isolated_data_dir
+    ):
+        from keyring.errors import KeyringError
+
+        save_entry(Entry(name="jamf_api", fields={"SECRET": "s3cr3t"}, policy="session"))
+
+        # 1. Simulate sandbox KeyringError creating .lease_hmac_key + active lease, then Keychain resuming
+        with patch("passkey.leases.keyring.get_password", side_effect=KeyringError("sandbox -50")):
+            grant_lease("jamf_api", ttl="10m")
+        fb_file = isolated_data_dir / ".lease_hmac_key"
+        assert fb_file.exists()
+
+        # Keychain resumes with empty slot -> adopts .lease_hmac_key, unlinks file, preserves active lease!
+        active = list_leases()
+        assert len(active) == 1
+        assert active[0]["entry"] == "jamf_api"
+        assert not fb_file.exists()
+
+        # 2. All-expired leases.json signed under an old/mismatched key self-heals fail-closed
+        path = get_leases_path()
+        expired_doc = {
+            "version": 1,
+            "leases": {
+                "jamf_api@session:99999": {
+                    "entry": "jamf_api",
+                    "lease_kind": "session",
+                    "session_pid": 99999,
+                    "session_start_time": "0.0",
+                    "expires_at": time.time() - 3600,
+                    "ttl_seconds": 600,
+                }
+            },
+            "hmac": "0" * 64,
+        }
+        path.write_text(json.dumps(expired_doc), encoding="utf-8")
+        assert list_leases() == []
+
+        # 3. Unexpired lease with mismatched HMAC still fails closed, and revoke --all recovers it
+        grant_lease("jamf_api", ttl="10m")
+        tampered = json.loads(path.read_text(encoding="utf-8"))
+        tampered["hmac"] = "f" * 64
+        path.write_text(json.dumps(tampered), encoding="utf-8")
+        with pytest.raises(PasskeyError, match="HMAC mismatch"):
+            list_leases()
+
+        revoke_lease(revoke_all=True)
+        assert list_leases() == []

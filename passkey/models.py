@@ -18,6 +18,16 @@ RESERVED_NAMES = frozenset(
     }
 )
 VALID_POLICIES = frozenset({"allow", "session", "prompt"})
+POLICY_RANK: dict[str, int] = {
+    "allow": 0,
+    "session": 1,
+    "prompt": 2,
+}
+
+
+def is_policy_downgrade(baseline: str, candidate: str) -> bool:
+    """Return True if candidate relaxes access controls relative to baseline."""
+    return POLICY_RANK.get(candidate, 0) < POLICY_RANK.get(baseline, 0)
 
 
 def is_valid_name(name) -> bool:

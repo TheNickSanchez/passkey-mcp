@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+## 0.10.2 (2026-11-30)
+
+### Security
+
+- **Asymmetric biometric step-up & hard agent block on policy downgrades (`authorize_policy_change`)**: policy transitions now enforce a one-way ratchet (`allow < session < prompt`) across `passkey policy`, `passkey policy --all`, `passkey config default-policy`, `passkey request` / MCP `passkey_request_secret`, `passkey init --force --policy`, and `passkey import` (`--mode overwrite` JSON and `--decrypt` bundles)—keeping policy tightening prompt-free while immediately blocking AI agent harnesses, `--no-input` sessions, and MCP tool calls (`POLICY_DOWNGRADE_FORBIDDEN`, logged as `policy_denied`, ignoring `PASSKEY_ALLOW_INTERACTIVE=1`) and unconditionally requiring 1-tap OS authentication (`LAContext` Touch ID on macOS; `pkexec`/`sudo` on Linux; `BIOMETRIC_DENIED` on cancel) for human CLI sessions even under `env -i`.
+
+### Fixed
+
+- **Self-healing expired `leases.json` & fallback HMAC key unification (`leases.py` & `project.py`)**: resolved `leases.json HMAC mismatch` errors after sandboxed runs created a split-brain `.lease_hmac_key` fallback file by adopting/unlinking fallback key files once Keychain is reachable, auto-clearing `leases.json` when 100% of stored leases are already past `expires_at` or at zero `remaining_uses` (fail-closed, while still rejecting any unexpired tampered lease), and allowing `passkey lease revoke --all` to reset corrupted lease stores.
+- **Metadata preservation during `passkey import` (`importers.py` & `bundle.py`)**: overwriting entries via JSON or encrypted `.enc` bundle import now preserves `created`, `last_rotated`, and merged `config` keys, and JSON imports carry exported `policy` and `config` metadata onto newly created entries.
+
 ## 0.10.1 (2026-11-20)
 
 ### Fixed

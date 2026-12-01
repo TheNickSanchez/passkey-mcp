@@ -50,18 +50,34 @@ def _fallback_lease_key_path() -> Path:
 
 def _get_or_create_lease_hmac_key() -> bytes:
     """Load or generate 32-byte lease HMAC key in keyring (with 0o600 file fallback)."""
+    key_file = _fallback_lease_key_path()
     try:
         stored = keyring.get_password(LEASE_HMAC_SERVICE, LEASE_HMAC_KEY_NAME)
-        if stored and len(stored) >= 64:
-            return bytes.fromhex(stored.strip())
-        new_hex = secrets.token_hex(32)
+        if stored and len(stored.strip()) >= 64:
+            key_bytes = bytes.fromhex(stored.strip())
+            if key_file.exists():
+                with contextlib.suppress(OSError):
+                    key_file.unlink()
+            return key_bytes
+
+        adopted_hex: str | None = None
+        if key_file.exists():
+            with contextlib.suppress(OSError, ValueError):
+                cand = key_file.read_text(encoding="utf-8").strip()
+                if len(cand) >= 64:
+                    bytes.fromhex(cand)
+                    adopted_hex = cand
+
+        new_hex = adopted_hex or secrets.token_hex(32)
         keyring.set_password(LEASE_HMAC_SERVICE, LEASE_HMAC_KEY_NAME, new_hex)
+        if key_file.exists():
+            with contextlib.suppress(OSError):
+                key_file.unlink()
         return bytes.fromhex(new_hex)
     except (KeyringError, ValueError) as e:
-        key_file = _fallback_lease_key_path()
         if key_file.exists():
             try:
-                return bytes.fromhex(key_file.read_text().strip())
+                return bytes.fromhex(key_file.read_text(encoding="utf-8").strip())
             except (OSError, ValueError):
                 pass
         if isinstance(e, KeyringError) and get_leases_path().exists():
@@ -70,7 +86,7 @@ def _get_or_create_lease_hmac_key() -> bytes:
             ) from e
         new_hex = secrets.token_hex(32)
         fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(new_hex + "\n")
         return bytes.fromhex(new_hex)
 
@@ -103,6 +119,21 @@ def parse_ttl(raw: str | int) -> int:
     return seconds
 
 
+def _all_records_expired_or_exhausted(leases_map: dict, now: float) -> bool:
+    """Return True if leases_map is empty or every record is past expires_at or at 0 remaining_uses."""
+    for item in leases_map.values():
+        if not isinstance(item, dict):
+            return False
+        try:
+            expires_at = float(item.get("expires_at", 0.0))
+        except (TypeError, ValueError):
+            return False
+        rem = item.get("remaining_uses")
+        if expires_at > now and not (isinstance(rem, int) and rem <= 0):
+            return False
+    return True
+
+
 def _load_leases_store() -> tuple[dict[str, dict], bytes]:
     """Load and verify HMAC of leases.json, returning (leases_map, hmac_key)."""
     key = _get_or_create_lease_hmac_key()
@@ -127,8 +158,14 @@ def _load_leases_store() -> tuple[dict[str, dict], bytes]:
 
     expected_hmac = _compute_leases_hmac(key, leases_map)
     if not hmac.compare_digest(stored_hmac, expected_hmac):
+        if _all_records_expired_or_exhausted(leases_map, time.time()):
+            _save_leases_store({}, key)
+            return {}, key
         raise PasskeyError(
-            "Lease store integrity check failed: leases.json HMAC mismatch (tampering detected)"
+            "Lease store integrity check failed: leases.json HMAC mismatch (tampering detected). "
+            "Run 'passkey lease revoke --all' to reset active leases.",
+            error_code="LEASE_STORE_TAMPERED",
+            remediation_command="passkey lease revoke --all",
         )
 
     return dict(leases_map), key
@@ -400,16 +437,23 @@ def peek_lease(entry_name: str, *, allow_session: bool = True) -> dict | None:
 
 def revoke_lease(entry_name: str | None = None, *, revoke_all: bool = False) -> int:
     """Revoke a specific lease (including session leases) or all active leases."""
+    if revoke_all:
+        try:
+            leases_map, key = _load_leases_store()
+            _prune_expired(leases_map, time.time())
+            count = len(leases_map)
+        except KeychainAccessError:
+            raise
+        except PasskeyError:
+            key = _get_or_create_lease_hmac_key()
+            count = 0
+        _save_leases_store({}, key)
+        log_operation("lease_revoke", details={"count": count})
+        return count
+
     leases_map, key = _load_leases_store()
     now = time.time()
     _prune_expired(leases_map, now)
-
-    if revoke_all:
-        count = len(leases_map)
-        leases_map.clear()
-        _save_leases_store(leases_map, key)
-        log_operation("lease_revoke", details={"count": count})
-        return count
 
     if not entry_name:
         raise PasskeyError("Specify an entry name or pass --all to revoke leases.")

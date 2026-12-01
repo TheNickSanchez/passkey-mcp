@@ -286,6 +286,38 @@ def cmd_init(
             print("Cancelled.")
             return
 
+    existing_entries = list_entries()
+    if force and explicit_policy is not None:
+        from .auth import authorize_policy_change
+        from .models import POLICY_RANK, is_policy_downgrade
+
+        downgraded_init: list[tuple[str, str]] = []
+        for name in to_migrate:
+            if name in existing_entries:
+                existing_ent = _get_entry(name, log_read=False)
+                if existing_ent is not None and is_policy_downgrade(
+                    existing_ent.policy, explicit_policy
+                ):
+                    downgraded_init.append((name, existing_ent.policy))
+        if downgraded_init:
+            strictest_init = max(
+                (pol for _, pol in downgraded_init), key=lambda p: POLICY_RANK.get(p, 0)
+            )
+            label_init = (
+                f"entry '{downgraded_init[0][0]}'"
+                if len(downgraded_init) == 1
+                else f"{len(downgraded_init)} entries"
+            )
+            single_init = downgraded_init[0][0] if len(downgraded_init) == 1 else None
+            rem_init = f"passkey init --tool {adapter.name} --force --policy {explicit_policy}"
+            authorize_policy_change(
+                strictest_init,
+                explicit_policy,
+                target_label=label_init,
+                entry_name=single_init,
+                remediation_command=rem_init,
+            )
+
     print()
 
     # Create backup
@@ -305,7 +337,6 @@ def cmd_init(
     print()
     print("Migrating servers...")
 
-    existing_entries = list_entries()
     created = 0
     updated = 0
     skipped = 0

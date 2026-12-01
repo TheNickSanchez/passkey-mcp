@@ -335,6 +335,7 @@ class TestDefaultPolicyAndBulkModes:
 
         with (
             patch.dict(ADAPTERS, {"claude": fake_adapter}, clear=True),
+            patch("passkey.auth.authenticate") as mock_auth_tighten,
             patch.object(
                 sys,
                 "argv",
@@ -342,6 +343,7 @@ class TestDefaultPolicyAndBulkModes:
             ),
         ):
             main()
+        mock_auth_tighten.assert_not_called()
 
         res = json.loads(capsys.readouterr().out)
         assert res == {
@@ -370,12 +372,14 @@ class TestDefaultPolicyAndBulkModes:
             assert _get_entry(mcp_name, log_read=False).policy == "allow"
             assert get_entry_meta(mcp_name).policy == "allow"
 
-        # Switch ALL entries to YOLO 'allow' in one pass
+        # Switch ALL entries to YOLO 'allow' in one pass (1-tap step-up auth for session -> allow)
         with (
             patch.dict(ADAPTERS, {"claude": fake_adapter}, clear=True),
+            patch("passkey.auth.authenticate", return_value=True) as mock_auth_downgrade,
             patch.object(sys, "argv", ["passkey", "policy", "--all", "allow", "-y", "--json"]),
         ):
             main()
+        mock_auth_downgrade.assert_called_once()
 
         res_yolo = json.loads(capsys.readouterr().out)
         assert res_yolo["updated"] == ["aws", "jamf"]
@@ -553,9 +557,13 @@ class TestZeroKeychainPolicyStore:
             patch.object(kr, "get_password", side_effect=_guard_get),
             patch.object(kr, "set_password", side_effect=_guard_set),
         ):
-            # Single-entry update on unhydrated svc_0
-            with patch.object(sys, "argv", ["passkey", "policy", "svc_0", "prompt", "--json"]):
+            # Single-entry update on unhydrated svc_0 (allow -> prompt tightening: 0 prompts)
+            with (
+                patch("passkey.auth.authenticate") as mock_auth_single_tighten,
+                patch.object(sys, "argv", ["passkey", "policy", "svc_0", "prompt", "--json"]),
+            ):
                 main()
+            mock_auth_single_tighten.assert_not_called()
             single_res = json.loads(capsys.readouterr().out)
             assert single_res["policy"] == "prompt"
             assert single_res["updated"] is True
@@ -566,15 +574,19 @@ class TestZeroKeychainPolicyStore:
             assert raw_after_single["entries"]["svc_0"]["hydrated"] is False
             assert raw_after_single["entries"]["svc_0"]["policy"] == "prompt"
 
-            # Bulk --all across all 13 entries with --exclude-mcp (O(1) single anchor write!)
+            # Bulk --all across all 13 entries with --exclude-mcp (O(1) single anchor write + 1 step-up for svc_0 prompt -> session!)
             policy_anchor_reads = 0
             policy_anchor_writes = 0
-            with patch.object(
-                sys,
-                "argv",
-                ["passkey", "policy", "--all", "session", "--exclude-mcp", "--yes", "--json"],
+            with (
+                patch("passkey.auth.authenticate", return_value=True) as mock_auth_bulk_down,
+                patch.object(
+                    sys,
+                    "argv",
+                    ["passkey", "policy", "--all", "session", "--exclude-mcp", "--yes", "--json"],
+                ),
             ):
                 main()
+            mock_auth_bulk_down.assert_called_once()
             bulk_res = json.loads(capsys.readouterr().out)
             assert bulk_res["updated_count"] == 11  # svc_0..svc_10 (svc_11 & mcp_bg excluded!)
             assert bulk_res["excluded_mcp"] == ["mcp_bg", "svc_11"]

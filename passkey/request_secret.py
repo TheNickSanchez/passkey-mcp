@@ -452,6 +452,7 @@ def request_secret(
     timeout: int = 120,
     overwrite: bool = False,
     cooldown_seconds: float | None = None,
+    forbid_downgrade: bool = False,
 ) -> dict:
     """Prompt the human user via native OS hidden input and store directly in keychain.
 
@@ -489,6 +490,22 @@ def request_secret(
     # Passing an explicit error/expiry --reason automatically forces re-prompting existing fields
     force_prompt = overwrite or bool(safe_reason)
     existing = _get_entry(entry_name, log_read=False)
+
+    if normalized_policy is not None:
+        from .auth import authorize_policy_change
+        from .settings import get_default_policy
+
+        baseline_policy = (
+            existing.policy if existing is not None else get_default_policy()
+        )
+        authorize_policy_change(
+            baseline_policy,
+            normalized_policy,
+            target_label=f"entry '{entry_name}'",
+            entry_name=entry_name,
+            remediation_command=f"passkey policy {entry_name} {normalized_policy}",
+            forbid_downgrade=forbid_downgrade,
+        )
 
     if existing is not None and not force_prompt:
         fields_to_prompt = [

@@ -1025,7 +1025,7 @@ def cmd_policy(
             f"Invalid policy '{policy_value}'. Expected one of: {', '.join(sorted(VALID_POLICIES))}"
         )
 
-    set_entry_policy(entry.name, normalized)
+    set_entry_policy(entry.name, normalized, enforce_step_up=True)
     if isinstance(entry, Entry):
         entry.policy = normalized
     log_operation("policy", entry.name, details={"policy": normalized})
@@ -1167,11 +1167,29 @@ def cmd_policy_all(
             print("Cancelled")
             return
 
+    excl_flag = " --exclude-mcp" if exclude_mcp else ""
+    rem_cmd = f"passkey policy --all {normalized}{excl_flag}"
     try:
-        updated, unchanged = bulk_update_policies(target_names, normalized)
+        updated, unchanged = bulk_update_policies(
+            target_names,
+            normalized,
+            enforce_step_up=True,
+            remediation_command=rem_cmd,
+        )
     except PasskeyError as e:
         if e.error_code != "POLICY_STORE_TAMPERED":
             raise
+        from .interactive import is_untrusted_agent_caller
+
+        if is_untrusted_agent_caller():
+            log_operation("policy_denied", None, success=False)
+            raise PasskeyError(
+                "Rebuilding a tampered or missing policies.json is forbidden for AI agents "
+                f"and headless '--no-input' sessions. Ask the user to run '{rem_cmd}' "
+                "directly in their terminal.",
+                error_code="POLICY_DOWNGRADE_FORBIDDEN",
+                remediation_command=rem_cmd,
+            ) from e
         from .auth import require_auth
 
         require_auth("rebuild corrupted or tampered policies.json")
