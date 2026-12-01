@@ -25,7 +25,14 @@ from keyring.errors import KeyringError, PasswordDeleteError
 
 from .audit import log_operation
 from .dirs import ensure_data_dir, get_data_dir
-from .models import RESERVED_NAMES, VALID_POLICIES, Entry, EntryMeta
+from .models import (
+    POLICY_RANK,
+    RESERVED_NAMES,
+    VALID_POLICIES,
+    Entry,
+    EntryMeta,
+    is_policy_downgrade,
+)
 
 SERVICE = "passkey"
 METADATA_KEY = "__entries__"  # legacy keychain-held index (migrated to file)
@@ -809,7 +816,12 @@ def get_all_entries(*, log_read: bool = True) -> list[Entry]:
     return entries
 
 
-def set_entry_policy(name: str, policy: str) -> EntryMeta:
+def set_entry_policy(
+    name: str,
+    policy: str,
+    *,
+    enforce_step_up: bool = False,
+) -> EntryMeta:
     """Update a single entry's policy in policies.json + entries.json v2 with 0 secret Keychain touches."""
     if name in RESERVED_NAMES:
         raise PasskeyError(f"'{name}' is a reserved internal key")
@@ -839,6 +851,37 @@ def set_entry_policy(name: str, policy: str) -> EntryMeta:
                     remediation_command="passkey policy --all session",
                 ) from e
             raise
+        current_pol = policies_map.get(name, meta_map[name].policy)
+        needs_step_up = enforce_step_up and is_policy_downgrade(current_pol, policy)
+        if not needs_step_up:
+            policies_map[name] = policy
+            _save_policy_store_nolock(policies_map, key_hex=pol_key)
+
+            meta = meta_map[name]
+            meta.policy = policy
+            if meta.hydrated:
+                meta.modified = datetime.now().isoformat()
+            _write_index_nolock(meta_map)
+            return meta
+
+    from .auth import authorize_policy_change
+
+    authorize_policy_change(
+        current_pol,
+        policy,
+        target_label=f"entry '{name}'",
+        entry_name=name,
+        remediation_command=f"passkey policy {name} {policy}",
+    )
+
+    with _metadata_lock():
+        meta_map = _read_index_nolock()
+        if name not in meta_map:
+            raise PasskeyError(
+                f"Entry '{name}' not found",
+                error_code="ENTRY_NOT_FOUND",
+                entry=name,
+            )
         policies_map[name] = policy
         _save_policy_store_nolock(policies_map, key_hex=pol_key)
 
@@ -855,6 +898,8 @@ def bulk_update_policies(
     policy: str,
     *,
     reanchor: bool = False,
+    enforce_step_up: bool = False,
+    remediation_command: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Update access policy across multiple entries in O(1) without touching secret Keychain items.
 
@@ -875,6 +920,28 @@ def bulk_update_policies(
     updated: list[str] = []
     unchanged: list[str] = []
     now_iso = datetime.now().isoformat()
+
+    def _apply_updates(meta_map: dict[str, EntryMeta], policies_map: dict[str, str], pol_key: str | None) -> None:
+        for name in entry_names:
+            meta = meta_map.get(name)
+            if meta is None:
+                continue
+            has_override = name in policies_map
+            current_pol = policies_map[name] if has_override else meta.policy
+            if (not meta.hydrated and not has_override) or current_pol != policy:
+                policies_map[name] = policy
+                meta.policy = policy
+                if meta.hydrated:
+                    meta.modified = now_iso
+                updated.append(name)
+            else:
+                if meta.policy != policy:
+                    meta.policy = policy
+                unchanged.append(name)
+
+        if updated or is_policy_store_initialized():
+            _save_policy_store_nolock(policies_map, key_hex=pol_key)
+            _write_index_nolock(meta_map)
 
     with _metadata_lock():
         meta_map = _read_index_nolock()
@@ -898,25 +965,39 @@ def bulk_update_policies(
 
         policies_map, pol_key = _load_policy_store_with_key_nolock()
 
-        for name in entry_names:
-            meta = meta_map.get(name)
-            if meta is None:
-                continue
-            has_override = name in policies_map
-            current_pol = policies_map[name] if has_override else meta.policy
-            if (not meta.hydrated and not has_override) or current_pol != policy:
-                policies_map[name] = policy
-                meta.policy = policy
-                if meta.hydrated:
-                    meta.modified = now_iso
-                updated.append(name)
-            else:
-                if meta.policy != policy:
-                    meta.policy = policy
-                unchanged.append(name)
+        downgraded: list[tuple[str, str]] = []
+        if enforce_step_up:
+            for name in entry_names:
+                meta = meta_map.get(name)
+                if meta is None:
+                    continue
+                current_pol = policies_map.get(name, meta.policy)
+                if is_policy_downgrade(current_pol, policy):
+                    downgraded.append((name, current_pol))
 
-        if updated or is_policy_store_initialized():
-            _save_policy_store_nolock(policies_map, key_hex=pol_key)
-            _write_index_nolock(meta_map)
+        if not downgraded:
+            _apply_updates(meta_map, policies_map, pol_key)
+            return updated, unchanged
+
+    from .auth import authorize_policy_change
+
+    strictest = max((pol for _, pol in downgraded), key=lambda p: POLICY_RANK.get(p, 0))
+    if len(downgraded) == 1:
+        target_label = f"entry '{downgraded[0][0]}'"
+        single_entry: str | None = downgraded[0][0]
+    else:
+        target_label = f"{len(downgraded)} entries"
+        single_entry = None
+    authorize_policy_change(
+        strictest,
+        policy,
+        target_label=target_label,
+        entry_name=single_entry,
+        remediation_command=remediation_command or f"passkey policy --all {policy}",
+    )
+
+    with _metadata_lock():
+        meta_map = _read_index_nolock()
+        _apply_updates(meta_map, policies_map, pol_key)
 
     return updated, unchanged

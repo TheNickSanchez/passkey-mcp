@@ -73,6 +73,23 @@ def is_agent_subprocess() -> bool:
     return False
 
 
+def is_untrusted_agent_caller() -> bool:
+    """Return True when invoked from an AI agent harness or --no-input mode.
+
+    Deliberately ignores PASSKEY_ALLOW_INTERACTIVE=1 so an unhooked CLI agent
+    cannot self-bypass policy downgrade blocks by setting an environment variable,
+    while keeping human integrated IDE terminals (VSCODE_PID, CURSOR_TRACE_ID)
+    interactive.
+    """
+    if is_no_input_forced():
+        return True
+    for var in _HEADLESS_AGENT_ENV_VARS:
+        val = os.environ.get(var, "").strip().lower()
+        if val not in ("", "0", "false", "no"):
+            return True
+    return False
+
+
 # Custom style for passkey prompts
 PASSKEY_STYLE = Style(
     [

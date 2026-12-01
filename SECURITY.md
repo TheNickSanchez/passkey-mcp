@@ -93,7 +93,16 @@ entries (`passkey new`, `passkey request` without `--policy`, and net-new
 `LAContext` is available, `"allow"` on Windows or headless/Linux), while
 `passkey init` keeps wrapped background stdio MCP server entries on `"allow"`
 by default (unless `--policy` is explicitly passed) so IDE startup never spawns
-concurrent prompts.
+concurrent prompts. Policy tightening (`allow -> session`, `allow -> prompt`,
+`session -> prompt`) requires zero prompts, whereas any policy relaxation
+(`prompt -> session/allow`, `session -> allow`) across `passkey policy`,
+`passkey policy --all`, `passkey config default-policy`, `passkey request` /
+`passkey_request_secret`, `passkey init --force --policy`, and `passkey import
+--mode overwrite` is hard-blocked (`POLICY_DOWNGRADE_FORBIDDEN`, logged as
+`policy_denied`) for AI agent harnesses, `--no-input` sessions, and MCP tool
+calls (ignoring `PASSKEY_ALLOW_INTERACTIVE=1`), and unconditionally requires
+1-tap OS authentication (`LAContext` Touch ID on macOS; `pkexec`/`sudo` on
+Linux) for human CLI sessions.
 
 Windows extra-auth is a documented no-op (`auth.py`
 `_authenticate_windows` returns True). Protection is Credential Manager

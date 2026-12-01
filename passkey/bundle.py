@@ -220,6 +220,7 @@ def import_bundle(
     created = 0
     updated = 0
     skipped = 0
+    downgrade_approved = False
 
     for entry_data in entries:
         name = entry_data.get("name")
@@ -255,7 +256,7 @@ def import_bundle(
                 skipped += 1
             continue
 
-        from .models import VALID_POLICIES
+        from .models import VALID_POLICIES, is_policy_downgrade
 
         raw_policy = entry_data.get("policy")
         policy = (
@@ -263,11 +264,30 @@ def import_bundle(
             if raw_policy in VALID_POLICIES
             else (existing.policy if existing else "allow")
         )
+        if (
+            existing is not None
+            and is_policy_downgrade(existing.policy, policy)
+            and not downgrade_approved
+        ):
+            from .auth import authorize_policy_change
+
+            authorize_policy_change(
+                existing.policy,
+                policy,
+                target_label=f"entry '{name}'",
+                entry_name=name,
+                remediation_command=(
+                    f"passkey import {input_path} --decrypt --mode overwrite"
+                ),
+            )
+            downgrade_approved = True
         entry = Entry(
             name=name,
             fields=fields,
-            config=config,
+            config={**existing.config, **config} if existing else config,
+            created=existing.created if existing else None,
             source="bundle-import",
+            last_rotated=existing.last_rotated if existing else None,
             policy=policy,
         )
         save_entry(entry, is_update=existing is not None)

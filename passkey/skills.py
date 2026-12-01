@@ -32,7 +32,7 @@ Secrets for this workspace are stored in the OS keychain via `passkey`—never i
 5. **Respect `session` & `prompt` policies:**
    - `policy = session` prompts Touch ID once and unlocks the entry for your current agent session (bound to ancestor PID + start time; default `10m` via `agent-session-lease-ttl`).
    - `policy = prompt` prompts Touch ID on every invocation unless the user grants a scoped lease: `passkey lease grant <entry> --ttl 15m`.
-   - Never silently downgrade a user's `session` or `prompt` policy (`passkey policy` / `passkey policy --all`) without explicit user instruction.
+   - Never downgrade a user's `session` or `prompt` policy (`POLICY_DOWNGRADE_FORBIDDEN` blocks agent policy relaxations); if the user wants to relax a policy, give them the command to run in their terminal (e.g., `passkey policy <entry> allow`).
 """
 
 _CLAUDE_OR_GEMINI_SKILL = (

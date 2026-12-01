@@ -4,7 +4,7 @@
 
 # CLI Command Reference
 
-Complete reference for every `passkey` command, subcommand group, flag, setting, environment variable, and exit code in `v0.9.x`.
+Complete reference for every `passkey` command, subcommand group, flag, setting, environment variable, and exit code in `v0.10.x`.
 
 ---
 
@@ -24,7 +24,7 @@ Complete reference for every `passkey` command, subcommand group, flag, setting,
 | :--- | :--- |
 | `PASSKEY_OUTPUT=json` | Automatically enables deterministic `--json` output across read/diagnostic commands and emits structured JSON error envelopes (`{"ok": false, "error_code": ..., ...}`). On child-wrapping commands (`run`, `exec`, `plugin run`), JSON error envelopes are written to `stderr` so child `stdout` pipelines stay untouched. |
 | `PASSKEY_NO_INPUT=1` | Equivalent to passing `--no-input` globally. |
-| `PASSKEY_ALLOW_INTERACTIVE=1` | Overrides automatic headless fail-fast inside detected AI agent PTY environments (`CLAUDECODE`, `CURSOR_AGENT`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `CODEX_ENV`, `OPENAI_CODEX`). |
+| `PASSKEY_ALLOW_INTERACTIVE=1` | Overrides automatic headless fail-fast inside detected AI agent PTY environments (`CLAUDECODE`, `CURSOR_AGENT`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `CODEX_ENV`, `OPENAI_CODEX`). Never overrides `POLICY_DOWNGRADE_FORBIDDEN` on policy relaxations. |
 | `PASSKEY_DATA_DIR=<path>` | Overrides platform data directory (`~/Library/Application Support/passkey` on macOS, `~/.config/passkey` on Linux, `%APPDATA%\passkey` on Windows). |
 | `PASSKEY_AUDIT_LOG=<path>` | Overrides audit log path (defaults to `<data_dir>/audit.log`). |
 | `PASSKEY_DISABLE_LACONTEXT=1` | Skips macOS `LocalAuthentication.framework` Touch ID dialog and falls back to `sudo -v`. |
@@ -107,7 +107,7 @@ Every subcommand below can be invoked either as `passkey entry <subcommand>` or 
 | `passkey hook check` | `[--tool claude\|cursor\|gemini]` | Evaluate a hook JSON payload from `stdin` (exits `0` if allowed, `2` if blocked). |
 | `passkey skill install` | `[--tool claude\|cursor\|gemini\|agents\|all] [--project-dir <dir>] [--json]` | Install golden-rule `SKILL.md` / `.mdc` / `AGENTS.md` instructions for AI agents. |
 | `passkey audit` | `[--limit 10] [--summary] [--verify] [--clear [-y\|--yes]] [--json]` | Inspect, summarize (30-day), clear, or HMAC-verify `<data_dir>/audit.log`. |
-| `passkey policy` | `<entry> [allow\|session\|prompt] [--json]` *or* `--all <allow\|session\|prompt> [--exclude-mcp] [-y\|--yes] [--json]` | View or set a single entry's biometric access policy, or bulk-switch all entries (`--exclude-mcp` skips MCP server entries) across Keychain and `entries.json` in one pass. |
+| `passkey policy` | `<entry> [allow\|session\|prompt] [--json]` *or* `--all <allow\|session\|prompt> [--exclude-mcp] [-y\|--yes] [--json]` | View or set a single entry's biometric access policy, or bulk-switch all entries (`--exclude-mcp` skips MCP server entries) across `policies.json` and `entries.json` in `O(1)`. Tightening is zero-prompt; relaxing requires 1-tap Touch ID and is forbidden (`POLICY_DOWNGRADE_FORBIDDEN`) for AI agents / `--no-input`. |
 | `passkey lease grant` | `<entry> [--ttl 15m] [--max-uses <N>]` | Grant an HMAC-signed temporary lease after OS biometric/passcode auth. |
 | `passkey lease list` | `[--json]` | List active leases visible to the current caller. |
 | `passkey lease revoke` | `[entry] [--all]` | Revoke a specific entry's lease(s) or `--all` active leases. |
@@ -136,7 +136,7 @@ Every subcommand below can be invoked either as `passkey entry <subcommand>` or 
 | `mcp-write-tools` | `bool` | `true` | Allow mutating MCP tools (`passkey_request_secret`, `passkey_wrap_server`). |
 | `mcp-browser-broker` | `bool` | `false` | Enable opt-in `passkey_cdp_autofill` MCP tool over loopback Chrome DevTools. |
 | `agent-session-lease-ttl` | `int` / TTL | `600` (`10m`) | Session lease duration (`1s`..`7d`, accepts durations like `5m`, `1h`, or seconds) for `policy = session`. |
-| `default-policy` | `str` | `"session"` *(macOS `LAContext`)* / `"allow"` *(headless/Linux/Windows)* | Default access policy (`allow`, `session`, or `prompt`) inherited by net-new entries created via `passkey new`, `passkey request` (without `--policy`), and `passkey upload` (when incoming policy is `"allow"`). |
+| `default-policy` | `str` | `"session"` *(macOS `LAContext`)* / `"allow"` *(headless/Linux/Windows)* | Default access policy (`allow`, `session`, or `prompt`) inherited by net-new entries created via `passkey new`, `passkey request` (without `--policy`), and `passkey upload` (when incoming policy is `"allow"`). Relaxing `default-policy` requires 1-tap Touch ID and is blocked (`POLICY_DOWNGRADE_FORBIDDEN`) for AI agents / `--no-input`. |
 
 ---
 

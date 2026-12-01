@@ -75,6 +75,13 @@ Customize the session lease duration (default `600` seconds / `10m`, max `7d`):
 passkey config agent-session-lease-ttl 30m
 ```
 
+### Asymmetric Step-Up Auth & Agent Block on Policy Relaxations
+
+Policy transitions follow a strict one-way ratchet (`allow < session < prompt`) across `passkey policy`, `passkey policy --all`, `passkey config default-policy`, `passkey request` / `passkey_request_secret`, `passkey init --force --policy`, and `passkey import --mode overwrite`:
+* **Zero-Prompt Tightening:** Upgrading `allow -> session`, `allow -> prompt`, or `session -> prompt` requires **0** OS authentication prompts.
+* **Hard-Block for AI Agents & MCP (`POLICY_DOWNGRADE_FORBIDDEN`):** Any attempt to weaken an entry's policy or `default-policy` from an AI coding agent harness (`CLAUDECODE`, `CURSOR_AGENT`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `CODEX_ENV`, `OPENAI_CODEX`—ignoring `PASSKEY_ALLOW_INTERACTIVE=1`), `--no-input` mode, or `passkey_request_secret` fails immediately with `POLICY_DOWNGRADE_FORBIDDEN` (`0` Touch ID popup spam) and records `policy_denied` in `audit.log`.
+* **1-Tap Biometric Step-Up for Humans (`BIOMETRIC_DENIED` on cancel):** Relaxing a policy in a human terminal session (including integrated VS Code / Cursor terminals or stripped `env -i` shells) unconditionally prompts `LAContext` Touch ID / OS auth **once per command** (even when `passkey policy --all allow` updates dozens of entries).
+
 ### `O(1)` Zero-Secret-Touch Policy Store (`policies.json` + `__policy_hmac_key__`)
 
 Updating policies via `passkey policy <entry> <mode>` or `passkey policy --all <mode> [--exclude-mcp]` never reads or rewrites individual user secret Keychain items (avoiding per-item macOS `securityd` password popups across Python upgrades):

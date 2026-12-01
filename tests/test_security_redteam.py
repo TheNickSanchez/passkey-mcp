@@ -762,3 +762,448 @@ class TestRedTeamMetadataIndexTamperingAndZeroLeakage:
             c["name"] == "policy_integrity" and c["status"] == "pass"
             for c in diag_recovered["checks"]
         )
+
+
+class TestAsymmetricPolicyDowngradeStepUp:
+    """Red-team tests for v0.10.2 asymmetric step-up auth & agent blocks on policy downgrades."""
+
+    def test_tightening_and_same_level_updates_are_zero_prompt_even_for_agents(
+        self, isolated_data_dir, monkeypatch, capsys
+    ):
+        from unittest.mock import MagicMock
+
+        from passkey.commands import cmd_policy, cmd_policy_all
+        from passkey.keychain import _get_entry, get_entry_meta
+        from passkey.mcp_server import passkey_request_secret
+        from passkey.settings import cmd_config, get_default_policy, set_setting
+
+        monkeypatch.setenv("ANTIGRAVITY_AGENT", "1")
+        set_setting("default_policy", "allow")
+        save_entry(Entry(name="svc_tight", fields={"TOKEN": "sec_1"}, policy="allow"))
+        save_entry(Entry(name="svc_two", fields={"TOKEN": "sec_2"}, policy="allow"))
+
+        with patch(
+            "passkey.auth.authenticate",
+            side_effect=AssertionError("Tightening or same-level policy must never prompt OS auth"),
+        ):
+            # 1. Single-entry tightening: allow -> session -> prompt -> prompt
+            cmd_policy(get_entry_meta("svc_tight"), "session")
+            assert get_entry_meta("svc_tight").policy == "session"
+            cmd_policy(get_entry_meta("svc_tight"), "prompt")
+            assert get_entry_meta("svc_tight").policy == "prompt"
+            cmd_policy(get_entry_meta("svc_tight"), "prompt")
+            assert get_entry_meta("svc_tight").policy == "prompt"
+
+            # 2. Bulk tightening: svc_two allow -> prompt, svc_tight prompt -> prompt
+            cmd_policy_all("prompt", yes=True)
+            assert get_entry_meta("svc_two").policy == "prompt"
+
+            # 3. Global default-policy tightening: allow -> session -> prompt -> prompt
+            cmd_config("default-policy", "session")
+            assert get_default_policy() == "session"
+            cmd_config("default-policy", "prompt")
+            assert get_default_policy() == "prompt"
+            cmd_config("default-policy", "prompt")
+            assert get_default_policy() == "prompt"
+
+            # 4. MCP passkey_request_secret tightening on already_exists & net-new at/above default-policy
+            save_entry(Entry(name="mcp_up", fields={"API_KEY": "k_existing"}, policy="allow"))
+            res_up = passkey_request_secret("mcp_up", ["API_KEY"], policy="session")
+            assert res_up["ok"] is True
+            assert res_up["policy"] == "session"
+            assert _get_entry("mcp_up", log_read=False).policy == "session"
+
+            monkeypatch.setattr("passkey.request_secret.sys.platform", "darwin")
+            mock_proc = MagicMock(returncode=0, stdout="captured_new_val\n", stderr="")
+            with (
+                patch("passkey.request_secret.subprocess.run", return_value=mock_proc),
+                patch("passkey.request_secret.DEFAULT_COOLDOWN_SECONDS", 0.0),
+            ):
+                res_new = passkey_request_secret("mcp_new_strict", ["API_KEY"], policy="prompt")
+            assert res_new["ok"] is True
+            assert res_new["policy"] == "prompt"
+        capsys.readouterr()
+
+    def test_agent_and_no_input_blocked_across_all_five_surfaces_and_allow_interactive_cannot_bypass(
+        self, isolated_data_dir, tmp_path, monkeypatch, capsys
+    ):
+        from passkey.audit import get_recent_logs
+        from passkey.bundle import export_bundle, import_bundle
+        from passkey.cli import main
+        from passkey.commands import cmd_policy, cmd_policy_all
+        from passkey.importers import import_passkey
+        from passkey.interactive import is_untrusted_agent_caller, set_no_input
+        from passkey.keychain import (
+            _get_entry,
+            get_entry_meta,
+            get_policies_path,
+        )
+        from passkey.mcp_commands import cmd_init
+        from passkey.mcp_server import passkey_request_secret
+        from passkey.request_secret import request_secret
+        from passkey.settings import cmd_config, get_default_policy, set_setting
+
+        # PASSKEY_ALLOW_INTERACTIVE=1 MUST NOT bypass is_untrusted_agent_caller()!
+        monkeypatch.setenv("ANTIGRAVITY_AGENT", "1")
+        monkeypatch.setenv("PASSKEY_ALLOW_INTERACTIVE", "1")
+        assert is_untrusted_agent_caller() is True
+
+        set_setting("default_policy", "session")
+        save_entry(
+            Entry(
+                name="prod_jamf",
+                fields={"JAMF_SECRET": "jamf_s3cr3t"},
+                config={"JAMF_URL": "https://corp.jamfcloud.com"},
+                created="2026-01-01T00:00:00",
+                last_rotated="2026-02-01T00:00:00",
+                policy="allow",
+            )
+        )
+        # Upgrade to 'prompt' so policies.json holds 'prompt' while raw Keychain JSON had 'allow'
+        cmd_policy(get_entry_meta("prod_jamf"), "prompt")
+        capsys.readouterr()
+
+        with patch(
+            "passkey.auth.authenticate",
+            side_effect=AssertionError("Agents must be blocked with 0 OS auth prompts"),
+        ):
+            # Surface 1: Single-entry policy downgrade (including when entries.json is tampered to 'allow'!)
+            idx_path = isolated_data_dir / "entries.json"
+            tampered_idx = json.loads(idx_path.read_text(encoding="utf-8"))
+            tampered_idx["entries"]["prod_jamf"]["policy"] = "allow"
+            idx_path.write_text(json.dumps(tampered_idx), encoding="utf-8")
+
+            for bad_pol in ("session", "allow"):
+                with pytest.raises(PasskeyError) as exc_s1:
+                    cmd_policy(get_entry_meta("prod_jamf", hydrate=False), bad_pol)
+                assert exc_s1.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+                assert exc_s1.value.entry == "prod_jamf"
+
+            # Verify CLI --no-input with clean env also blocks with POLICY_DOWNGRADE_FORBIDDEN
+            monkeypatch.delenv("ANTIGRAVITY_AGENT")
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    ["passkey", "--no-input", "policy", "prod_jamf", "allow", "--json"],
+                ),
+                pytest.raises(SystemExit) as exc_cli_ni,
+            ):
+                main()
+            assert exc_cli_ni.value.code == 1
+            err_json = json.loads(capsys.readouterr().out)
+            assert err_json["error_code"] == "POLICY_DOWNGRADE_FORBIDDEN"
+            set_no_input(False)
+            monkeypatch.setenv("CLAUDECODE", "1")
+
+            # Surface 2: Bulk policy --all downgrade & rm policies.json re-anchor abuse
+            with pytest.raises(PasskeyError) as exc_s2:
+                cmd_policy_all("session", yes=True)
+            assert exc_s2.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+            assert _get_entry("prod_jamf", log_read=False).policy == "prompt"
+
+            pol_path = get_policies_path()
+            saved_pol_bytes = pol_path.read_bytes()
+            pol_path.unlink()
+            with pytest.raises(PasskeyError) as exc_reanchor:
+                cmd_policy_all("allow", yes=True)
+            assert exc_reanchor.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+            pol_path.write_bytes(saved_pol_bytes)
+
+            # Surface 3: Global config default-policy downgrade (session -> allow)
+            with pytest.raises(PasskeyError) as exc_s3:
+                cmd_config("default-policy", "allow")
+            assert exc_s3.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+            assert get_default_policy() == "session"
+
+            # Surface 4: MCP passkey_request_secret & CLI request_secret (already_exists, rotation, net-new)
+            monkeypatch.delenv("CLAUDECODE")  # MCP server may run without CLI agent env vars!
+            mcp_already = passkey_request_secret("prod_jamf", ["JAMF_SECRET"], policy="allow")
+            assert mcp_already["ok"] is False
+            assert mcp_already["error_code"] == "POLICY_DOWNGRADE_FORBIDDEN"
+            assert _get_entry("prod_jamf", log_read=False).policy == "prompt"
+
+            with patch(
+                "passkey.request_secret.subprocess.run",
+                side_effect=AssertionError("Must fail before opening native password dialog"),
+            ):
+                mcp_rot = passkey_request_secret(
+                    "prod_jamf", ["JAMF_SECRET"], policy="session", overwrite=True
+                )
+                assert mcp_rot["ok"] is False
+                assert mcp_rot["error_code"] == "POLICY_DOWNGRADE_FORBIDDEN"
+
+                # Net-new entry below default-policy ('session' -> 'allow')
+                mcp_new = passkey_request_secret("net_new_svc", ["API_KEY"], policy="allow")
+                assert mcp_new["ok"] is False
+                assert mcp_new["error_code"] == "POLICY_DOWNGRADE_FORBIDDEN"
+
+                # CLI request_secret under CODEX_ENV=1
+                monkeypatch.setenv("CODEX_ENV", "1")
+                with pytest.raises(PasskeyError) as exc_req_cli:
+                    request_secret("prod_jamf", ["JAMF_SECRET"], policy="allow", overwrite=True)
+                assert exc_req_cli.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+
+            # Surface 5a: passkey init --force --policy allow when existing entry is 'prompt'
+            mcp_cfg = tmp_path / "claude_desktop_config.json"
+            mcp_cfg.write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "prod_jamf": {
+                                "command": "node",
+                                "args": ["server.js"],
+                                "env": {"JAMF_SECRET": "new_secret_val_123456"},
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with pytest.raises(PasskeyError) as exc_init:
+                cmd_init(
+                    tool="claude",
+                    config_path=str(mcp_cfg),
+                    force=True,
+                    policy="allow",
+                    yes=True,
+                )
+            assert exc_init.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+            assert _get_entry("prod_jamf", log_read=False).policy == "prompt"
+
+            # Surface 5b: Encrypted bundle & JSON export overwrite with weaker policy
+            bundle_file = tmp_path / "downgrade.enc"
+            with patch(
+                "passkey.bundle.get_entry",
+                return_value=Entry(
+                    name="prod_jamf", fields={"JAMF_SECRET": "weaker_sec"}, policy="allow"
+                ),
+            ):
+                export_bundle(
+                    str(bundle_file),
+                    entry_names=["prod_jamf"],
+                    passphrase="correct-horse-battery-staple",
+                )
+            with pytest.raises(PasskeyError) as exc_bundle:
+                import_bundle(
+                    str(bundle_file),
+                    passphrase="correct-horse-battery-staple",
+                    mode="overwrite",
+                )
+            assert exc_bundle.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+            assert _get_entry("prod_jamf", log_read=False).policy == "prompt"
+
+            export_json = tmp_path / "downgrade.json"
+            export_json.write_text(
+                json.dumps(
+                    {
+                        "version": "1.0",
+                        "entries": [
+                            {
+                                "name": "prod_jamf",
+                                "fields": {"JAMF_SECRET": "merged_or_overwritten"},
+                                "config": {"EXTRA": "1"},
+                                "policy": "allow",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(export_json, 0o600)
+            with pytest.raises(PasskeyError) as exc_imp:
+                import_passkey(str(export_json), mode="overwrite")
+            assert exc_imp.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+
+            # Merge mode preserves existing 'prompt' policy without downgrading!
+            import_passkey(str(export_json), mode="merge")
+            after_merge = _get_entry("prod_jamf", log_read=False)
+            assert after_merge is not None
+            assert after_merge.policy == "prompt"
+            assert after_merge.fields["JAMF_SECRET"] == "merged_or_overwritten"
+
+        denied_logs = [
+            rec
+            for rec in get_recent_logs(50)
+            if rec.get("operation") == "policy_denied" and rec.get("success") is False
+        ]
+        assert len(denied_logs) >= 8
+        capsys.readouterr()
+
+    def test_human_step_up_biometric_denial_and_approval_with_ide_terminal_and_single_bulk_prompt(
+        self, isolated_data_dir, tmp_path, monkeypatch, capsys
+    ):
+        from passkey.audit import get_recent_logs
+        from passkey.bundle import export_bundle, import_bundle
+        from passkey.commands import cmd_policy, cmd_policy_all
+        from passkey.importers import import_passkey
+        from passkey.interactive import is_untrusted_agent_caller
+        from passkey.keychain import _get_entry, get_entry_meta
+        from passkey.mcp_commands import cmd_init
+        from passkey.request_secret import request_secret
+        from passkey.settings import cmd_config, get_default_policy, set_setting
+
+        # Human developer inside VS Code / Cursor integrated terminal is NOT blocked as an agent
+        monkeypatch.setenv("VSCODE_PID", "42424")
+        monkeypatch.setenv("CURSOR_TRACE_ID", "cursor-human-terminal-trace")
+        assert is_untrusted_agent_caller() is False
+
+        set_setting("default_policy", "prompt")
+        for idx in range(5):
+            save_entry(
+                Entry(
+                    name=f"strict_{idx}",
+                    fields={"KEY": f"val_{idx}"},
+                    config={"HOST": f"h{idx}.example.com"},
+                    created="2026-01-10T00:00:00",
+                    last_rotated="2026-03-10T00:00:00",
+                    policy="prompt" if idx < 3 else "session",
+                )
+            )
+
+        # 1. Stripped environment (`env -i` style) or IDE terminal: cancelled Touch ID raises BIOMETRIC_DENIED
+        monkeypatch.delenv("VSCODE_PID")
+        monkeypatch.delenv("CURSOR_TRACE_ID")
+        with patch("passkey.auth.authenticate", return_value=False) as mock_deny:
+            with pytest.raises(PasskeyError) as exc_p:
+                cmd_policy(get_entry_meta("strict_0"), "session")
+            assert exc_p.value.error_code == "BIOMETRIC_DENIED"
+
+            with pytest.raises(PasskeyError) as exc_all:
+                cmd_policy_all("allow", yes=True)
+            assert exc_all.value.error_code == "BIOMETRIC_DENIED"
+
+            with pytest.raises(PasskeyError) as exc_cfg:
+                cmd_config("default-policy", "session")
+            assert exc_cfg.value.error_code == "BIOMETRIC_DENIED"
+
+            with pytest.raises(PasskeyError) as exc_req:
+                request_secret("strict_0", ["KEY"], policy="allow", cooldown_seconds=0.0)
+            assert exc_req.value.error_code == "BIOMETRIC_DENIED"
+
+        assert mock_deny.call_count == 4
+        assert get_entry_meta("strict_0").policy == "prompt"
+        assert get_default_policy() == "prompt"
+        assert any(
+            r.get("operation") == "policy_denied" and r.get("success") is False
+            for r in get_recent_logs(10)
+        )
+
+        # 2. Approved Touch ID in human IDE terminal: bulk --all across 5 entries prompts ONCE (not 5 times!)
+        monkeypatch.setenv("VSCODE_PID", "42424")
+        with patch("passkey.auth.authenticate", return_value=True) as mock_bulk_ok:
+            cmd_policy_all("allow", yes=True)
+        assert mock_bulk_ok.call_count == 1
+        for idx in range(5):
+            assert get_entry_meta(f"strict_{idx}").policy == "allow"
+
+        # Re-tighten strict_0 and strict_1 to 'prompt' (0 prompts!)
+        with patch("passkey.auth.authenticate") as mock_no_prompt:
+            cmd_policy(get_entry_meta("strict_0"), "prompt")
+            cmd_policy(get_entry_meta("strict_1"), "prompt")
+        mock_no_prompt.assert_not_called()
+
+        # 3. Single-entry, config default-policy, request_secret, cmd_init, import_bundle, import_passkey step-up
+        with patch("passkey.auth.authenticate", return_value=True) as mock_step_ok:
+            cmd_policy(get_entry_meta("strict_0"), "session")
+            assert get_entry_meta("strict_0").policy == "session"
+            assert mock_step_ok.call_count == 1
+
+            cmd_config("default-policy", "allow")
+            assert get_default_policy() == "allow"
+            assert mock_step_ok.call_count == 2
+
+            res_req = request_secret("strict_1", ["KEY"], policy="session", cooldown_seconds=0.0)
+            assert res_req["status"] == "already_exists"
+            assert res_req["policy"] == "session"
+            assert mock_step_ok.call_count == 3
+
+            # cmd_init --force --policy allow across 2 'session' entries prompts ONCE!
+            mcp_cfg = tmp_path / "claude_init.json"
+            mcp_cfg.write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "strict_0": {
+                                "command": "node",
+                                "args": ["s0.js"],
+                                "env": {"API_TOKEN": "tok_s0_123456"},
+                            },
+                            "strict_1": {
+                                "command": "node",
+                                "args": ["s1.js"],
+                                "env": {"API_TOKEN": "tok_s1_123456"},
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cmd_init(
+                tool="claude",
+                config_path=str(mcp_cfg),
+                force=True,
+                policy="allow",
+                yes=True,
+            )
+            assert mock_step_ok.call_count == 4
+            ent0 = _get_entry("strict_0", log_read=False)
+            assert ent0 is not None
+            assert ent0.policy == "allow"
+            assert ent0.created == "2026-01-10T00:00:00"
+            assert ent0.last_rotated == "2026-03-10T00:00:00"
+
+            # Re-tighten strict_0 & strict_1 to 'prompt' and test bundle + JSON import overwrite (1 prompt each)
+            cmd_policy(get_entry_meta("strict_0"), "prompt")
+            cmd_policy(get_entry_meta("strict_1"), "prompt")
+            assert mock_step_ok.call_count == 4
+
+            bundle_path = tmp_path / "multi_down.enc"
+            with patch(
+                "passkey.bundle.get_entry",
+                side_effect=lambda n: Entry(name=n, fields={"KEY": "b_val"}, policy="allow"),
+            ):
+                export_bundle(
+                    str(bundle_path),
+                    entry_names=["strict_0", "strict_1"],
+                    passphrase="correct-horse-battery-staple",
+                )
+            import_bundle(
+                str(bundle_path),
+                passphrase="correct-horse-battery-staple",
+                mode="overwrite",
+            )
+            assert mock_step_ok.call_count == 5
+            ent0_b = _get_entry("strict_0", log_read=False)
+            assert ent0_b is not None
+            assert ent0_b.policy == "allow"
+            assert ent0_b.created == "2026-01-10T00:00:00"
+            assert ent0_b.last_rotated == "2026-03-10T00:00:00"
+            assert ent0_b.config == {"HOST": "h0.example.com"}
+
+            cmd_policy(get_entry_meta("strict_0"), "prompt")
+            cmd_policy(get_entry_meta("strict_1"), "prompt")
+            export_file = tmp_path / "multi_down.json"
+            export_file.write_text(
+                json.dumps(
+                    {
+                        "version": "1.0",
+                        "entries": [
+                            {"name": "strict_0", "fields": {"KEY": "j0"}, "policy": "allow"},
+                            {"name": "strict_1", "fields": {"KEY": "j1"}, "policy": "allow"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.chmod(export_file, 0o600)
+            import_passkey(str(export_file), mode="overwrite")
+            assert mock_step_ok.call_count == 6
+            ent0_j = _get_entry("strict_0", log_read=False)
+            assert ent0_j is not None
+            assert ent0_j.policy == "allow"
+            assert ent0_j.created == "2026-01-10T00:00:00"
+            assert ent0_j.last_rotated == "2026-03-10T00:00:00"
+            assert ent0_j.config == {"HOST": "h0.example.com"}
+
+        capsys.readouterr()
