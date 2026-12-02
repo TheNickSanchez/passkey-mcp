@@ -47,6 +47,7 @@ class TestPrintCompletion:
                 "mount",
                 "hook",
                 "skill",
+                "access",
                 "lease",
                 "plugin",
                 "browser-fill",

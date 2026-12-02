@@ -31,8 +31,8 @@ Secrets for this workspace are stored in the OS keychain via `passkey`—never i
    - Gitignored template rendering: `passkey inject -i .env.template -o .env`
 5. **Respect `session` & `prompt` policies:**
    - `policy = session` prompts Touch ID once and unlocks the entry for your current agent session (bound to ancestor PID + start time; default `10m` via `agent-session-lease-ttl`).
-   - `policy = prompt` prompts Touch ID on every invocation unless the user grants a scoped lease: `passkey lease grant <entry> --ttl 15m`.
-   - Never downgrade a user's `session` or `prompt` policy (`POLICY_DOWNGRADE_FORBIDDEN` blocks agent policy relaxations); if the user wants to relax a policy, give them the command to run in their terminal (e.g., `passkey policy <entry> allow`).
+   - `policy = prompt` prompts Touch ID on every invocation unless the user grants temporary access: `passkey access <entry> d` (or `passkey lease grant <entry> --ttl 15m`).
+   - Never downgrade a user's `session` or `prompt` policy (`POLICY_DOWNGRADE_FORBIDDEN` blocks agent policy relaxations) or try to run `passkey access` / `passkey lease grant` yourself (`LEASE_MUTATION_FORBIDDEN`); if the user wants temporary access or a looser policy, give them the command to run in their terminal (e.g., `passkey access <entry> d` or `passkey policy <entry> allow`).
 """
 
 _CLAUDE_OR_GEMINI_SKILL = (

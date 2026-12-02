@@ -86,7 +86,7 @@ applies to interactive CLI commands; per-entry policies
 `passkey policy --all <mode> [--exclude-mcp]`) gate entries at secret-release
 time (`session` mints a `10m` process-tree lease bound to
 `(session_pid, start_time)`; `prompt` requires out-of-band biometric/OS auth on
-every access unless an explicit `passkey lease grant` is active). Newly created
+every access unless an explicit `passkey access` / `passkey lease grant` pass is active). Explicit global access passes (`passkey access` / `passkey lease` grant and revoke, including `--all`) are likewise restricted to interactive human CLI sessions (`LEASE_MUTATION_FORBIDDEN` and `passkey hook check` block AI agents and `--no-input` callers while allowing read-only `list --json`). Newly created
 entries (`passkey new`, `passkey request` without `--policy`, and net-new
 `passkey upload` entries with default `"allow"` policy) inherit
 `default-policy` from `<data_dir>/settings.json` (`"session"` when macOS

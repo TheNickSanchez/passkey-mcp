@@ -574,6 +574,39 @@ def get_recent_logs(limit: int = 50) -> list[dict]:
         return []
 
 
+def get_recent_entry_names(
+    limit: int = 4,
+    *,
+    valid_entries: set[str] | None = None,
+    scan_lines: int = 250,
+) -> list[str]:
+    """Return up to ``limit`` distinct recently used entry names (newest first) with 0 Keychain reads."""
+    if limit <= 0:
+        return []
+
+    records = get_recent_logs(limit=max(limit * 10, scan_lines))
+    seen: set[str] = set()
+    recent: list[str] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("operation") == "delete":
+            continue
+        raw_entry = rec.get("entry")
+        if not isinstance(raw_entry, str):
+            continue
+        name = raw_entry.strip()
+        if not name or name in seen:
+            continue
+        if valid_entries is not None and name not in valid_entries:
+            continue
+        seen.add(name)
+        recent.append(name)
+        if len(recent) >= limit:
+            break
+    return recent
+
+
 def get_sanitized_recent_logs(limit: int = 20) -> list[dict]:
     """Return recent audit records stripped of HMAC material and unsafe detail values."""
     safe_limit = max(1, min(int(limit), 100))

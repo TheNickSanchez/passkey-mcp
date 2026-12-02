@@ -1,4 +1,4 @@
-### Passkey Wiki (`v0.10.x`)
+### Passkey Wiki (`v0.11.x`)
 
 <details open>
 <summary><strong>Getting Started</strong></summary>

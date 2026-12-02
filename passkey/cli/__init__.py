@@ -48,6 +48,7 @@ _KNOWN_COMMANDS = frozenset(
         "clone",
         "set-field",
         "policy",
+        "access",
         "lease",
         "plugin",
         "browser-fill",
@@ -306,44 +307,10 @@ def _dispatch_command(command: str | None, parser, args) -> None:
                 args.policy_value,
                 json_output=json_out,
             )
-    elif command == "lease":
-        from ..leases import grant_lease, list_leases, revoke_lease
+    elif command in ("access", "lease"):
+        from .access import handle_access_command
 
-        if args.lease_command == "grant":
-            rec = grant_lease(
-                args.entry,
-                ttl=args.ttl,
-                max_uses=args.max_uses,
-                require_biometric=True,
-            )
-            uses_note = (
-                f", max uses: {rec['max_uses']}" if rec.get("max_uses") is not None else ""
-            )
-            print(
-                f"Granted lease for '{rec['entry']}' (TTL: {rec['ttl_seconds']}s{uses_note}, "
-                f"expires {rec['expires_at_iso']})"
-            )
-        elif args.lease_command == "list":
-            active = list_leases()
-            if json_out:
-                print(json.dumps(active, indent=2))
-            elif not active:
-                print("No active leases")
-            else:
-                for item in active:
-                    rem_uses = (
-                        f"{item['remaining_uses']}/{item['max_uses']} uses"
-                        if item.get("remaining_uses") is not None
-                        else "unlimited uses"
-                    )
-                    print(
-                        f"  {item['entry']:<20} {item['seconds_remaining']:>5}s remaining  ({rem_uses})"
-                    )
-        elif args.lease_command == "revoke":
-            revoked = revoke_lease(args.entry, revoke_all=args.revoke_all)
-            print(f"Revoked {revoked} lease(s)")
-        else:
-            raise PasskeyError("Usage: passkey lease [grant|list|revoke]", error_code="INVALID_USAGE")
+        handle_access_command(command, args, json_out=json_out)
     elif command == "plugin":
         from ..plugins import init_plugin, list_plugins, run_plugin
 

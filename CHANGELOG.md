@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+## 0.11.0 (2026-12-01)
+
+### Added
+
+- **`passkey access` command & interactive Access Menu (`passkey/cli/access.py` & `passkey/leases.py`)**: added `passkey access` as the primary user-facing command for temporary credential access (keeping `passkey lease` as a full alias), featuring a bare `passkey access` menu (`Grant access`, `List access`, `Revoke access`, `Change default policy`, `Esc` to exit) with live local-time expiry status, single-key `'d'` (`8h` workday pass) and `'w'` (`5d` workweek) duration shortcuts (`passkey access <entry> d`), and 1-tap bulk unlocking across all protected entries (`passkey access --all [d] [--exclude-mcp]`).
+- **Recent-4 entry pinning & live type-to-filter in fuzzy pickers (`passkey/interactive.py` & `passkey/audit.py`)**: interactive entry pickers now pin the last 4 recently used entries from `audit.log` at the top with zero Keychain reads while enabling live `questionary` search filtering as you type and `Esc` cancellation.
+
+### Security
+
+- **Human-only explicit access pass guardrails (`LEASE_MUTATION_FORBIDDEN` & `passkey/hooks.py`)**: mutating `passkey access` / `passkey lease` operations (`grant`, `revoke`, `<entry>`, `--all`) are now blocked for AI agent harnesses and `--no-input` callers (`LEASE_MUTATION_FORBIDDEN`, plus pre-execution `passkey hook check`), while keeping read-only `passkey access list --json` / `passkey lease list --json` open for agent preflight.
+
 ## 0.10.2 (2026-11-30)
 
 ### Security

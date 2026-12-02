@@ -168,6 +168,27 @@ def _check_shell_command(command: str) -> tuple[bool, str]:
                             "to update policies in their terminal.",
                         )
 
+                # Block mutating `passkey access` / `passkey lease` (allow read-only `list` / `--help`)
+                if sub0 in ("access", "lease"):
+                    acc_args = effective[1:]
+                    has_help = any(a in ("-h", "--help") for a in acc_args)
+                    acc_pos = [a for a in acc_args if not a.startswith("-")]
+                    is_readonly_list = (
+                        acc_pos == ["list"]
+                        and not any(
+                            a in ("--all", "--exclude-mcp")
+                            or a.startswith(("--ttl", "--max-uses"))
+                            for a in acc_args
+                        )
+                    )
+                    if not has_help and not is_readonly_list:
+                        return (
+                            False,
+                            f"Blocked by passkey hook: AI agents cannot grant or revoke access passes "
+                            f"('passkey {sub0}'). Inspect active access with 'passkey access list --json' "
+                            "or ask the user to run 'passkey access <entry> d' in their terminal.",
+                        )
+
                 # Block mutating `passkey config default-policy <value>` (allow read-only inspection)
                 if sub0 == "config":
                     cfg_pos = [a for a in effective[1:] if not a.startswith("-")]
