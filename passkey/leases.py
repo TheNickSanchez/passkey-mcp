@@ -29,6 +29,17 @@ from .models import Entry, is_valid_name
 LEASE_HMAC_SERVICE = "passkey"
 LEASE_HMAC_KEY_NAME = "__lease_hmac_key__"
 MAX_TTL_SECONDS = 7 * 24 * 3600  # 7 days max
+DAY_PASS_SECONDS = 8 * 3600  # 8-hour workday pass ('d' / 'day' / 'today')
+WORKWEEK_SECONDS = 5 * 86400  # 5-day workweek pass ('w' / 'week' / 'workweek')
+_TTL_SHORTHANDS: dict[str, int] = {
+    "d": DAY_PASS_SECONDS,
+    "day": DAY_PASS_SECONDS,
+    "today": DAY_PASS_SECONDS,
+    "workday": DAY_PASS_SECONDS,
+    "w": WORKWEEK_SECONDS,
+    "week": WORKWEEK_SECONDS,
+    "workweek": WORKWEEK_SECONDS,
+}
 _TTL_PATTERN = re.compile(r"^\s*(\d+)\s*([smhd]?)\s*$", re.IGNORECASE)
 _UNIT_MULTIPLIERS = {
     "": 1,
@@ -97,18 +108,23 @@ def _compute_leases_hmac(key: bytes, leases_dict: dict) -> str:
 
 
 def parse_ttl(raw: str | int) -> int:
-    """Parse a human TTL string (e.g. '15m', '30s', '2h', '900') into positive seconds."""
-    if isinstance(raw, int):
+    """Parse a human TTL string (e.g. 'd' for 8h day pass, '15m', '30s', '2h', '1d') into positive seconds."""
+    if isinstance(raw, int) and not isinstance(raw, bool):
         seconds = raw
     elif isinstance(raw, str):
-        match = _TTL_PATTERN.match(raw)
-        if not match:
-            raise PasskeyError(
-                f"Invalid TTL '{raw}'. Expected positive duration like '15m', '30s', '1h', or '900'."
-            )
-        amount = int(match.group(1))
-        unit = match.group(2).lower()
-        seconds = amount * _UNIT_MULTIPLIERS[unit]
+        cleaned = raw.strip().lower()
+        if cleaned in _TTL_SHORTHANDS:
+            seconds = _TTL_SHORTHANDS[cleaned]
+        else:
+            match = _TTL_PATTERN.match(raw)
+            if not match:
+                raise PasskeyError(
+                    f"Invalid TTL '{raw}'. Expected duration like 'd' (8h day pass), "
+                    "'15m', '30s', '1h', '1d', or '900'."
+                )
+            amount = int(match.group(1))
+            unit = match.group(2).lower()
+            seconds = amount * _UNIT_MULTIPLIERS[unit]
     else:
         raise PasskeyError(f"Invalid TTL value: {raw!r}")
 
@@ -194,11 +210,63 @@ def _save_leases_store(leases_map: dict[str, dict], key: bytes) -> None:
 
 def _format_duration_label(seconds: int) -> str:
     """Render positive seconds as a concise human duration (e.g., '10m', '1h', '45s')."""
+    if seconds >= 86400 and seconds % 86400 == 0:
+        return f"{seconds // 86400}d"
     if seconds >= 3600 and seconds % 3600 == 0:
         return f"{seconds // 3600}h"
     if seconds >= 60 and seconds % 60 == 0:
         return f"{seconds // 60}m"
     return f"{seconds}s"
+
+
+def format_duration_human(seconds: int) -> str:
+    """Render remaining or granted seconds in friendly two-unit form (e.g., '7h 42m', '14m 30s', '8h')."""
+    sec = max(0, int(seconds))
+    if sec >= 86400:
+        days, rem = divmod(sec, 86400)
+        hours = rem // 3600
+        return f"{days}d {hours}h" if hours else f"{days}d"
+    if sec >= 3600:
+        hours, rem = divmod(sec, 3600)
+        mins = rem // 60
+        return f"{hours}h {mins}m" if mins else f"{hours}h"
+    if sec >= 60:
+        mins, s = divmod(sec, 60)
+        return f"{mins}m {s}s" if s else f"{mins}m"
+    return f"{sec}s"
+
+
+def format_local_expiry(expires_at: float, *, now: float | None = None) -> str:
+    """Format an epoch timestamp into local clock wording (e.g., 'until 11:38 PM today')."""
+    ref_dt = datetime.fromtimestamp(now if now is not None else time.time()).astimezone()
+    exp_dt = datetime.fromtimestamp(expires_at).astimezone()
+    clock_str = exp_dt.strftime("%I:%M %p").lstrip("0")
+    day_diff = (exp_dt.date() - ref_dt.date()).days
+    if day_diff == 0:
+        return f"until {clock_str} today"
+    if day_diff == 1:
+        return f"until {clock_str} tomorrow"
+    return f"until {exp_dt.strftime('%b %d')}, {clock_str}"
+
+
+def ensure_human_lease_mutation(
+    remediation_command: str,
+    *,
+    entry_name: str | None = None,
+) -> None:
+    """Block AI agents and --no-input callers from minting or revoking explicit global access passes."""
+    from .interactive import is_untrusted_agent_caller
+
+    if is_untrusted_agent_caller():
+        log_operation("policy_denied", entry_name, success=False)
+        raise PasskeyError(
+            "Granting or revoking explicit access passes is forbidden for AI agents "
+            f"and headless '--no-input' sessions. Ask the user to run '{remediation_command}' "
+            "directly in their terminal.",
+            error_code="LEASE_MUTATION_FORBIDDEN",
+            entry=entry_name,
+            remediation_command=remediation_command,
+        )
 
 
 def _is_session_lease_valid_for_caller(lease: dict) -> tuple[bool, bool]:
@@ -293,6 +361,125 @@ def grant_lease(
         details={"ttl_seconds": ttl_seconds, "max_uses": max_uses},
     )
     return lease_record
+
+
+def grant_leases_bulk(
+    entry_names: list[str] | None = None,
+    *,
+    ttl: str | int = "15m",
+    max_uses: int | None = None,
+    exclude_mcp: bool = False,
+    include_allow: bool = False,
+    require_biometric: bool = True,
+    enforce_human: bool = False,
+) -> dict:
+    """Grant temporary access across all protected entries in one pass with a single Touch ID prompt."""
+    from .commands import _get_wrapped_mcp_entry_names, _is_mcp_entry
+    from .keychain import get_all_entry_metas, is_policy_store_initialized, verify_policy_store
+
+    ttl_seconds = parse_ttl(ttl)
+    if max_uses is not None and max_uses <= 0:
+        raise PasskeyError("--max-uses must be a positive integer")
+
+    excl_flag = " --exclude-mcp" if exclude_mcp else ""
+    dur_label = _format_duration_label(ttl_seconds)
+    rem_cmd = f"passkey access --all {dur_label}{excl_flag}"
+    if enforce_human:
+        ensure_human_lease_mutation(rem_cmd)
+
+    metas = get_all_entry_metas(hydrate_unmigrated=False)
+    pol_overrides: dict[str, str] = {}
+    if is_policy_store_initialized():
+        pol_overrides = verify_policy_store()
+
+    meta_by_name = {m.name: m for m in metas}
+    candidate_names = list(entry_names) if entry_names is not None else [m.name for m in metas]
+
+    wrapped_names = _get_wrapped_mcp_entry_names() if exclude_mcp else set()
+    targets: list[str] = []
+    skipped_allow: list[str] = []
+    excluded_mcp: list[str] = []
+
+    for name in candidate_names:
+        meta = meta_by_name.get(name)
+        if meta is None:
+            meta = get_entry_meta(name)
+            if meta is None:
+                raise PasskeyError(f"Entry '{name}' not found")
+        if exclude_mcp and _is_mcp_entry(meta.name, meta.source, wrapped_names):
+            excluded_mcp.append(meta.name)
+            continue
+        effective_pol = pol_overrides.get(meta.name, meta.policy)
+        if not include_allow and effective_pol == "allow":
+            skipped_allow.append(meta.name)
+            continue
+        targets.append(meta.name)
+
+    if not targets:
+        return {
+            "ok": True,
+            "ttl_seconds": ttl_seconds,
+            "max_uses": max_uses,
+            "expires_at": None,
+            "expires_at_iso": None,
+            "granted_count": 0,
+            "granted": [],
+            "skipped_allow_count": len(skipped_allow),
+            "skipped_allow": skipped_allow,
+            "excluded_mcp_count": len(excluded_mcp),
+            "excluded_mcp": excluded_mcp,
+        }
+
+    if require_biometric:
+        from .auth import require_auth
+
+        require_auth(f"grant {dur_label} access for {len(targets)} entries")
+
+    leases_map, key = _load_leases_store()
+    now = time.time()
+    _prune_expired(leases_map, now)
+    expires_at = now + ttl_seconds
+    granted_iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
+    expires_iso = datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat()
+    actor_client = detect_actor().get("client", "terminal")
+
+    for name in targets:
+        leases_map[name] = {
+            "entry": name,
+            "granted_at": granted_iso,
+            "expires_at": expires_at,
+            "expires_at_iso": expires_iso,
+            "ttl_seconds": ttl_seconds,
+            "max_uses": max_uses,
+            "remaining_uses": max_uses,
+            "granted_by": actor_client,
+        }
+    _save_leases_store(leases_map, key)
+
+    log_operation(
+        "lease_grant",
+        None,
+        details={
+            "bulk": True,
+            "count": len(targets),
+            "entries": targets,
+            "ttl_seconds": ttl_seconds,
+            "max_uses": max_uses,
+        },
+    )
+    return {
+        "ok": True,
+        "ttl_seconds": ttl_seconds,
+        "max_uses": max_uses,
+        "expires_at": expires_at,
+        "expires_at_iso": expires_iso,
+        "granted_count": len(targets),
+        "granted": targets,
+        "skipped_allow_count": len(skipped_allow),
+        "skipped_allow": skipped_allow,
+        "excluded_mcp_count": len(excluded_mcp),
+        "excluded_mcp": excluded_mcp,
+    }
 
 
 def grant_session_lease(

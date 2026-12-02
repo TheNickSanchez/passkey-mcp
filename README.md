@@ -19,7 +19,7 @@ Store API keys and credentials in your native OS Keychain (`macOS Keychain`, `Wi
 
 ---
 
-> **Positioning:** `passkey-mcp` is a local OS-keychain secret injector—**not** a team password manager, shared cloud vault, or 1Password replacement. No cloud sync, no background daemon, no telemetry. Alpha (`0.10.x`).
+> **Positioning:** `passkey-mcp` is a local OS-keychain secret injector—**not** a team password manager, shared cloud vault, or 1Password replacement. No cloud sync, no background daemon, no telemetry. Alpha (`0.11.x`).
 
 ## How It Works
 
@@ -193,7 +193,7 @@ passkey upload
 * **OS Keychain at Rest:** Credentials, config values, and all four internal 256-bit HMAC keys (`__audit_hmac_key__`, `__lease_hmac_key__`, `__trust_hmac_key__`, `__policy_hmac_key__`) live in your OS Keychain—`<data_dir>` (`0o700`) stores `0o600` secret-free metadata (`entries.json` v2) and HMAC-anchored policy overrides (`policies.json`) so discovery, `<TAB>` completion, `--dry-run` preflight, and `O(1)` bulk policy switching trigger zero secret Keychain prompts.
 * **Authenticated Portability (`pk1:` & `PK01`):** `passkey share` / `passkey upload` exchange compact URL-safe `pk1:...` tokens authenticated with `AES-256-GCM` (`"pk1:" + header` AAD) + `Scrypt` (`N=2^20, r=8, p=1`), while `passkey export --encrypt` and `passkey share -o` write `O_EXCL`, `0o600` `PK01` bundles.
 * **Tamper-Evident Audit Chain:** Every operation records `actor` attribution (`human` vs. `agent` client) in an HMAC-SHA256 hash chain (`passkey audit --verify`).
-* **Pre-Execution Agent Guardrails:** `passkey hook check` blocks agent file/shell reads of `.env`, `*.backup`, `*.enc`, `passkey get`, `passkey share`/`upload`/`receive`, policy mutations (`passkey policy <entry> <mode>`, `passkey policy --all`, `passkey config default-policy <mode>`), and plaintext `passkey export` (exit code `2`).
+* **Pre-Execution Agent Guardrails:** `passkey hook check` blocks agent file/shell reads of `.env`, `*.backup`, `*.enc`, `passkey get`, `passkey share`/`upload`/`receive`, policy mutations (`passkey policy <entry> <mode>`, `passkey policy --all`, `passkey config default-policy <mode>`), explicit access-pass mutations (`passkey access` / `passkey lease` grant & revoke), and plaintext `passkey export` (exit code `2`).
 * **Loopback-Only Browser Broker:** `passkey browser-fill` verifies exact `(scheme, host, port)` `ORIGIN` match over direct loopback CDP WebSockets (`127.0.0.1`) before injecting login fields outside LLM context.
 * **Honest Boundaries:** Same-UID processes on an unlocked machine share user-level OS privileges (and on macOS `pipx`/venv installs, Keychain ACLs bind to the underlying `python3` binary). See [SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting policy.
 
@@ -256,6 +256,9 @@ passkey exec -q -- <command>               # Auto-inject repo manifest secrets w
 passkey run -q <entry> -- <command>        # Inject explicit entry secrets into any command
 passkey policy <entry> session             # Require 1 Touch ID tap per 10m agent session
 passkey policy --all session --exclude-mcp # Enable Session Touch ID while keeping MCP servers headless
+passkey access                             # Interactive Access Menu (grant day pass, list, revoke, policy)
+passkey access <entry> d                   # Grant an 8-hour workday pass with 1 Touch ID tap
+passkey access --all d --exclude-mcp       # Unlock all protected non-MCP entries for an 8h workday
 passkey config default-policy session      # Set default policy for new/requested/uploaded entries
 passkey share <entry>                      # Copy encrypted pk1: share token + 8-word passphrase
 passkey upload                             # Decrypt a pasted pk1: token into OS Keychain

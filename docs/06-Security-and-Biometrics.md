@@ -92,22 +92,31 @@ Updating policies via `passkey policy <entry> <mode>` or `passkey policy --all <
 
 ## 3. Explicit Time- & Use-Scoped Leases (`passkey lease`)
 
-For strict `policy = prompt` entries, grant temporary, bounded leases from your terminal before kicking off a headless CI/agent task:
+Use **`passkey access`** (or its `passkey lease` alias) to unlock `session`- or `prompt`-gated entries for a focused session or an `8h` workday pass (`d`) with a single Touch ID tap:
 
 ```bash
-# Grant a 15-minute lease capped at 5 secret injections (prompts Touch ID/OS auth)
-passkey lease grant aws_prod --ttl 15m --max-uses 5
+# Open the interactive Access Menu (Grant, List, Revoke, Change default policy)
+passkey access
 
-# Inspect active leases and remaining uses/seconds
-passkey lease list
-passkey lease list --json
+# One-liner 8-hour workday pass ('d') for a single entry (prompts Touch ID once)
+passkey access jamf d
 
-# Revoke one lease or nuke all active leases immediately
-passkey lease revoke aws_prod
-passkey lease revoke --all
+# Unlock ALL protected non-MCP entries for the workday with 1 Touch ID tap
+passkey access --all d --exclude-mcp
+
+# Grant a 15-minute pass capped at 5 secret injections
+passkey access grant aws_prod --ttl 15m --max-uses 5
+
+# Inspect active access passes and local expiry times
+passkey access list
+passkey access list --json
+
+# Revoke one pass or all active passes immediately
+passkey access revoke aws_prod
+passkey access revoke --all
 ```
 
-> **Security Note:** Upgrading an entry from `session` to `prompt` immediately ignores any previously auto-minted `session` lease—`prompt` only honors explicit `passkey lease grant` leases.
+> **Security Note:** AI agents and `--no-input` sessions are blocked from granting or revoking explicit passes (`LEASE_MUTATION_FORBIDDEN` + `passkey hook check`), and upgrading an entry from `session` to `prompt` immediately ignores any previously auto-minted `session` lease.
 
 ---
 

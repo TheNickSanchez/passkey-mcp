@@ -4,7 +4,7 @@
 
 # CLI Command Reference
 
-Complete reference for every `passkey` command, subcommand group, flag, setting, environment variable, and exit code in `v0.10.x`.
+Complete reference for every `passkey` command, subcommand group, flag, setting, environment variable, and exit code in `v0.11.x`.
 
 ---
 
@@ -108,9 +108,8 @@ Every subcommand below can be invoked either as `passkey entry <subcommand>` or 
 | `passkey skill install` | `[--tool claude\|cursor\|gemini\|agents\|all] [--project-dir <dir>] [--json]` | Install golden-rule `SKILL.md` / `.mdc` / `AGENTS.md` instructions for AI agents. |
 | `passkey audit` | `[--limit 10] [--summary] [--verify] [--clear [-y\|--yes]] [--json]` | Inspect, summarize (30-day), clear, or HMAC-verify `<data_dir>/audit.log`. |
 | `passkey policy` | `<entry> [allow\|session\|prompt] [--json]` *or* `--all <allow\|session\|prompt> [--exclude-mcp] [-y\|--yes] [--json]` | View or set a single entry's biometric access policy, or bulk-switch all entries (`--exclude-mcp` skips MCP server entries) across `policies.json` and `entries.json` in `O(1)`. Tightening is zero-prompt; relaxing requires 1-tap Touch ID and is forbidden (`POLICY_DOWNGRADE_FORBIDDEN`) for AI agents / `--no-input`. |
-| `passkey lease grant` | `<entry> [--ttl 15m] [--max-uses <N>]` | Grant an HMAC-signed temporary lease after OS biometric/passcode auth. |
-| `passkey lease list` | `[--json]` | List active leases visible to the current caller. |
-| `passkey lease revoke` | `[entry] [--all]` | Revoke a specific entry's lease(s) or `--all` active leases. |
+| `passkey access` | `[grant\|list\|revoke\|<entry>] [<ttl>] [--ttl d\|15m\|1h\|w] [--max-uses <N>] [--all] [--exclude-mcp] [--json]` | Interactive Access Menu (when run bare) or fast-path temporary credential access (`passkey access <entry> d` grants an `8h` workday pass; `--all` unlocks all protected entries with 1 Touch ID tap; `list` / `revoke` inspect or end passes). Blocked (`LEASE_MUTATION_FORBIDDEN`) for AI agents on mutating operations. |
+| `passkey lease` | `[grant\|list\|revoke\|<entry>] [<ttl>] [--ttl d\|15m\|1h\|w] [--max-uses <N>] [--all] [--exclude-mcp] [--json]` | Backwards-compatible alias for `passkey access` (`passkey lease`, `passkey lease grant`, `passkey lease list`, `passkey lease revoke`). |
 
 ---
 

@@ -33,7 +33,7 @@ _passkey_completions() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="new request list find get edit delete info entry clone set-field policy run exec project inject mount hook skill export import check audit mcp mcp-serve init unwrap status doctor servers add config completion generate template share upload receive rotate lease plugin browser-fill help version"
+    commands="new request list find get edit delete info entry clone set-field policy access lease run exec project inject mount hook skill export import check audit mcp mcp-serve init unwrap status doctor servers add config completion generate template share upload receive rotate plugin browser-fill help version"
     global_flags="--no-input --help --version"
 
     # First argument: complete subcommands, global flags, or entry names
@@ -74,6 +74,11 @@ _passkey_completions() {
         policy)
             entries=$(passkey list --names-only 2>/dev/null)
             COMPREPLY=( $(compgen -W "$entries allow session prompt --all --exclude-mcp --yes --json --no-input" -- "$cur") )
+            return 0
+            ;;
+        access|lease)
+            entries=$(passkey list --names-only 2>/dev/null)
+            COMPREPLY=( $(compgen -W "grant list revoke $entries d w 15m 1h --ttl --max-uses --all --exclude-mcp --json --no-input" -- "$cur") )
             return 0
             ;;
         find)
@@ -187,7 +192,7 @@ _ZSH_SCRIPT = '''\
 
 _passkey() {
     local commands entries
-    commands=(new request list find get edit delete info entry clone set-field policy run exec project inject mount hook skill export import check audit mcp mcp-serve init unwrap status doctor servers add config completion generate template share upload receive rotate lease plugin browser-fill help version)
+    commands=(new request list find get edit delete info entry clone set-field policy access lease run exec project inject mount hook skill export import check audit mcp mcp-serve init unwrap status doctor servers add config completion generate template share upload receive rotate plugin browser-fill help version)
 
     if (( CURRENT == 2 )); then
         local global_opts=(--no-input --help --version)
@@ -218,6 +223,12 @@ _passkey() {
                 entries=(${(f)"$(passkey list --names-only 2>/dev/null)"})
                 _describe 'entry' entries
                 _describe 'option' opts
+                ;;
+            access|lease)
+                local subcmds=(grant list revoke d w 15m 1h --ttl --max-uses --all --exclude-mcp --json --no-input)
+                entries=(${(f)"$(passkey list --names-only 2>/dev/null)"})
+                _describe 'entry' entries
+                _describe 'option' subcmds
                 ;;
             find)
                 local opts=(--from-file --json --no-input)
@@ -363,7 +374,8 @@ complete -c passkey -n '__fish_use_subcommand' -a share -d 'Share an entry via p
 complete -c passkey -n '__fish_use_subcommand' -a upload -d 'Import a shared pk1: token or bundle'
 complete -c passkey -n '__fish_use_subcommand' -a receive -d 'Receive a shared entry (alias for upload)'
 complete -c passkey -n '__fish_use_subcommand' -a rotate -d 'Rotate an entry value'
-complete -c passkey -n '__fish_use_subcommand' -a lease -d 'Manage scoped entry leases'
+complete -c passkey -n '__fish_use_subcommand' -a access -d 'Grant, list, or revoke temporary credential access'
+complete -c passkey -n '__fish_use_subcommand' -a lease -d 'Manage temporary credential access (alias for access)'
 complete -c passkey -n '__fish_use_subcommand' -a plugin -d 'Zero-config CLI secret wrappers'
 complete -c passkey -n '__fish_use_subcommand' -a browser-fill -d 'Deterministic CDP browser autofill'
 complete -c passkey -n '__fish_use_subcommand' -a completion -d 'Shell completion setup'
@@ -371,7 +383,12 @@ complete -c passkey -n '__fish_use_subcommand' -a help -d 'Show help for any com
 complete -c passkey -n '__fish_use_subcommand' -a version -d 'Show passkey version'
 
 # Entry completions for subcommands that take entry names
-complete -c passkey -n '__fish_seen_subcommand_from get edit delete info set-field policy check rotate browser-fill request share' -a '(__passkey_entries)' -d 'Entry'
+complete -c passkey -n '__fish_seen_subcommand_from get edit delete info set-field policy access lease check rotate browser-fill request share' -a '(__passkey_entries)' -d 'Entry'
+complete -c passkey -n '__fish_seen_subcommand_from access lease' -a 'grant list revoke' -d 'Access action'
+complete -c passkey -n '__fish_seen_subcommand_from access lease' -l ttl -a 'd w 15m 1h 8h' -d 'Access duration (d = 8h day pass)'
+complete -c passkey -n '__fish_seen_subcommand_from access lease' -l max-uses -d 'Max uses before auto-lock'
+complete -c passkey -n '__fish_seen_subcommand_from access lease' -l all -d 'Grant or revoke across all entries'
+complete -c passkey -n '__fish_seen_subcommand_from access lease' -l exclude-mcp -d 'Skip MCP server entries with --all'
 complete -c passkey -n '__fish_seen_subcommand_from share' -s f -l fields -d 'Specific field names to share'
 complete -c passkey -n '__fish_seen_subcommand_from share' -s o -l output -d 'Write encrypted .enc bundle file'
 complete -c passkey -n '__fish_seen_subcommand_from share' -l shared-by -d 'Sender identifier'
@@ -389,7 +406,7 @@ complete -c passkey -n '__fish_seen_subcommand_from clone' -a '(__passkey_entrie
 complete -c passkey -n '__fish_seen_subcommand_from run mount' -a '(__passkey_entries)' -d 'Entry'
 
 # Common agent & scripting flags
-complete -c passkey -n '__fish_seen_subcommand_from list find request info check doctor status servers audit policy config lease plugin skill run exec project' -l json -d 'Output as JSON'
+complete -c passkey -n '__fish_seen_subcommand_from list find request info check doctor status servers audit policy config access lease plugin skill run exec project' -l json -d 'Output as JSON'
 complete -c passkey -n '__fish_seen_subcommand_from find project' -l from-file -d 'Read variable names from template file'
 complete -c passkey -n '__fish_seen_subcommand_from request' -l reason -d 'Error or expiry reason for rotation prompt'
 complete -c passkey -n '__fish_seen_subcommand_from run exec init unwrap import' -l dry-run -d 'Validate or preview without side effects'

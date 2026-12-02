@@ -14,7 +14,7 @@ SUBPARSER_GROUPS: list[tuple[str, list[str]]] = [
     ),
     (
         "MCP & AI Guardrails",
-        ["init", "status", "doctor", "mcp", "hook", "skill", "audit", "policy", "lease"],
+        ["init", "status", "doctor", "mcp", "hook", "skill", "audit", "policy", "access", "lease"],
     ),
     (
         "Portability & Config",
@@ -923,33 +923,60 @@ def create_parser() -> argparse.ArgumentParser:
     )
     policy_parser.completer = _entry_completer  # type: ignore[attr-defined]
 
-    lease_parser = _add_primary(
-        "lease", "Grant or revoke temporary leases for prompt-gated entries"
+    def _configure_access_parser(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
+        p.add_argument(
+            "target",
+            nargs="?",
+            help="Subcommand ('grant', 'list', 'revoke') or <entry> name (omit for interactive menu)",
+        )
+        p.add_argument(
+            "extra",
+            nargs="*",
+            help="Optional [<entry>] [<ttl>] arguments (e.g., 'passkey access jamf d')",
+        )
+        p.add_argument(
+            "--ttl",
+            default=None,
+            help="Access duration (e.g., 'd' for 8h day pass, 15m, 1h, 5d, w for workweek)",
+        )
+        p.add_argument(
+            "--max-uses",
+            type=int,
+            default=None,
+            help="Maximum number of uses before automatic lock",
+        )
+        p.add_argument(
+            "--all",
+            action="store_true",
+            dest="all_entries",
+            help="Grant access to all protected entries (or revoke all active access with 'revoke')",
+        )
+        p.add_argument(
+            "--exclude-mcp",
+            action="store_true",
+            dest="exclude_mcp",
+            help="Skip MCP server entries when granting access with --all",
+        )
+        p.add_argument(
+            "--json",
+            action="store_true",
+            dest="json_output",
+            help="Output active access passes or grant/revoke result as JSON",
+        )
+        p.completer = _entry_completer  # type: ignore[attr-defined]
+        return p
+
+    _configure_access_parser(
+        _add_primary(
+            "access",
+            "Grant, list, or revoke temporary credential access (e.g. 'passkey access jamf d')",
+        )
     )
-    lease_sub = lease_parser.add_subparsers(dest="lease_command")
-    lease_grant = lease_sub.add_parser(
-        "grant", help="Grant a temporary lease for an entry", parents=common_parents
-    )
-    lease_grant.add_argument("entry", help="Entry name")
-    lease_grant.add_argument(
-        "--ttl", default="15m", help="Lease duration (e.g., 15m, 30s, 1h; default: 15m)"
-    )
-    lease_grant.add_argument(
-        "--max-uses", type=int, help="Maximum number of injections before automatic expiry"
-    )
-    lease_list = lease_sub.add_parser("list", help="List active leases", parents=common_parents)
-    lease_list.add_argument(
-        "--json",
-        action="store_true",
-        dest="json_output",
-        help="Output active leases as JSON",
-    )
-    lease_revoke = lease_sub.add_parser(
-        "revoke", help="Revoke one or all active leases", parents=common_parents
-    )
-    lease_revoke.add_argument("entry", nargs="?", help="Entry name to revoke")
-    lease_revoke.add_argument(
-        "--all", action="store_true", dest="revoke_all", help="Revoke all leases"
+    _configure_access_parser(
+        _add_primary(
+            "lease",
+            "Manage temporary credential access passes (alias for access)",
+        )
     )
 
     # ── Portability & Config ──────────────────────────────────────────────

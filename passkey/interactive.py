@@ -512,27 +512,85 @@ def fuzzy_match(query: str, choices: list[str]) -> list[str]:
     return [m[1] for m in matches]
 
 
+def ask_select(
+    prompt: str,
+    *,
+    choices: list,
+    default=None,
+    instruction: str | None = None,
+    use_shortcuts: bool = False,
+    use_search_filter: bool = False,
+    use_jk_keys: bool = False,
+    escape_value: object = _CANCEL,
+):
+    """Run ``questionary.select`` with clean ``Esc`` cancellation support.
+
+    Compatible with unit tests that patch ``questionary.select`` with a mock.
+    """
+    kwargs: dict[str, object] = {
+        "choices": choices,
+        "style": PASSKEY_STYLE,
+        "use_shortcuts": use_shortcuts,
+        "use_jk_keys": use_jk_keys,
+    }
+    if default is not None:
+        kwargs["default"] = default
+    if instruction is not None:
+        kwargs["instruction"] = instruction
+    if use_search_filter:
+        kwargs["use_search_filter"] = True
+
+    q = questionary.select(prompt, **kwargs)
+    app = getattr(q, "application", None)
+    kb = getattr(app, "key_bindings", None)
+    if app is not None and kb is not None and hasattr(kb, "add"):
+        try:
+            from prompt_toolkit.keys import Keys
+
+            if isinstance(getattr(app, "ttimeoutlen", None), (int, float)):
+                app.ttimeoutlen = 0.05
+
+            @kb.add(Keys.Escape)
+            def _on_escape(event):
+                event.app.exit(result=escape_value)
+        except Exception:
+            pass
+
+    return q.ask()
+
+
 def select_entry(
     prompt: str = "Select an entry",
     filter_prefix: str | None = None,
     allow_empty: bool = False,
+    *,
+    recent_first: bool = True,
+    recent_limit: int = 4,
+    entry_annotations: dict[str, str] | None = None,
+    sort_key: Callable[[str], object] | None = None,
+    extra_choices_after_recent: list | None = None,
 ) -> str | None:
-    """Interactive entry selector with fuzzy search.
+    """Interactive entry selector with recent-entries pinning and live type-to-filter.
 
-    Shows all passkey entries and allows arrow key navigation
-    with type-to-filter functionality.
+    Shows up to ``recent_limit`` recently used entries at the top (sourced from
+    ``audit.log`` with zero Keychain reads), followed by all remaining entries,
+    with arrow-key navigation, live search filtering as you type, and ``Esc`` to cancel.
 
     Args:
         prompt: Question to display
         filter_prefix: Optional prefix to pre-filter entries
-        allow_empty: If True, allow selecting nothing (returns None)
+        allow_empty: If True, allow selecting nothing / pressing Esc (returns None)
+        recent_first: Pin up to ``recent_limit`` recently used entries at the top
+        recent_limit: Maximum number of recent entries to pin (default: 4)
+        entry_annotations: Optional mapping ``entry_name -> badge text`` (e.g., policy)
+        sort_key: Optional sort key for non-recent entries
+        extra_choices_after_recent: Optional ``questionary.Choice`` items inserted after recents
 
     Returns:
-        Selected entry name, or None if cancelled/empty
+        Selected entry name (or custom choice value), or None if cancelled/empty
 
     Raises:
-        PasskeyError: If keychain access fails
-        SystemExit: If not running interactively and no entries match
+        PasskeyError: If keychain access fails or cancelled when ``allow_empty=False``
     """
     try:
         entries = list_entries()
@@ -562,22 +620,71 @@ def select_entry(
         else:
             raise PasskeyError(f"No entry specified. Available entries: {', '.join(entries)}")
 
-    # Build choices
-    choices = entries.copy()
+    recent_names: list[str] = []
+    if recent_first and not filter_prefix and recent_limit > 0:
+        from .audit import get_recent_entry_names
+
+        recent_names = get_recent_entry_names(
+            limit=recent_limit,
+            valid_entries=set(entries),
+        )
+
+    recent_set = set(recent_names)
+    remaining = [name for name in entries if name not in recent_set]
+    if sort_key is not None:
+        remaining.sort(key=sort_key)
+
+    def _format_choice_title(name: str, *, is_recent: bool) -> str:
+        badge_parts: list[str] = []
+        if entry_annotations and name in entry_annotations and entry_annotations[name]:
+            badge_parts.append(entry_annotations[name])
+        if is_recent:
+            badge_parts.append("recent")
+        if not badge_parts:
+            return name
+        return f"{name:<24} [{' · '.join(badge_parts)}]"
+
+    choices: list = []
+    for name in recent_names:
+        choices.append(
+            questionary.Choice(
+                title=_format_choice_title(name, is_recent=True),
+                value=name,
+            )
+        )
+
+    if extra_choices_after_recent:
+        choices.extend(extra_choices_after_recent)
+
+    if (recent_names or extra_choices_after_recent) and remaining:
+        choices.append(questionary.Separator("  ── All other entries ──"))
+
+    for name in remaining:
+        if entry_annotations or recent_names or extra_choices_after_recent:
+            choices.append(
+                questionary.Choice(
+                    title=_format_choice_title(name, is_recent=False),
+                    value=name,
+                )
+            )
+        else:
+            choices.append(name)
+
     if allow_empty:
         choices.append(questionary.Choice(title="(cancel)", value=_CANCEL))
 
-    # Show interactive selector
-    result = questionary.select(
+    result = ask_select(
         prompt,
         choices=choices,
-        style=PASSKEY_STYLE,
-        instruction="(Use arrow keys, type to filter)",
-        use_jk_keys=False,  # Don't use j/k for navigation (conflicts with typing)
-    ).ask()
+        instruction="(Use arrow keys, type to filter, Esc to cancel)",
+        use_search_filter=True,
+        use_jk_keys=False,
+    )
 
     if result is _CANCEL:
-        return None
+        if allow_empty:
+            return None
+        raise PasskeyError("Cancelled.")
     if result is None and not allow_empty:
         raise PasskeyError("Cancelled.")
 
