@@ -26,7 +26,7 @@ Verify the CLI and MCP server binaries are on your `PATH`:
 
 ```bash
 passkey --version
-# passkey 0.11.x
+# passkey 0.12.x
 
 passkey doctor
 ```
@@ -113,6 +113,7 @@ passkey status
 passkey status --json
 
 # Run full keychain, PATH, config, and backup diagnostics
+# (In an interactive terminal, offers a checkbox menu to fix detected issues — Esc to skip)
 passkey doctor
 passkey doctor --deep --json
 ```

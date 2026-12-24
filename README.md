@@ -19,7 +19,7 @@ Store API keys and credentials in your native OS Keychain (`macOS Keychain`, `Wi
 
 ---
 
-> **Positioning:** `passkey-mcp` is a local OS-keychain secret injector—**not** a team password manager, shared cloud vault, or 1Password replacement. No cloud sync, no background daemon, no telemetry. Alpha (`0.11.x`).
+> **Positioning:** `passkey-mcp` is a local OS-keychain secret injector—**not** a team password manager, shared cloud vault, or 1Password replacement. No cloud sync, no background daemon, no telemetry. Alpha (`0.12.x`).
 
 ## How It Works
 
@@ -263,7 +263,7 @@ passkey config default-policy session      # Set default policy for new/requeste
 passkey share <entry>                      # Copy encrypted pk1: share token + 8-word passphrase
 passkey upload                             # Decrypt a pasted pk1: token into OS Keychain
 passkey init                               # Migrate plaintext MCP server tokens to OS Keychain
-passkey doctor --deep                      # Verify Keychain, PATH, configs, and HMAC audit chain
+passkey doctor --deep                      # Diagnose & interactively fix configs, backups, perms, and HMAC stores
 passkey audit --verify                     # Cryptographically verify tamper-evident audit.log
 ```
 
