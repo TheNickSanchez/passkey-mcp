@@ -4,7 +4,7 @@
 
 # CLI Command Reference
 
-Complete reference for every `passkey` command, subcommand group, flag, setting, environment variable, and exit code in `v0.11.x`.
+Complete reference for every `passkey` command, subcommand group, flag, setting, environment variable, and exit code in `v0.12.x`.
 
 ---
 
@@ -97,7 +97,7 @@ Every subcommand below can be invoked either as `passkey entry <subcommand>` or 
 | :--- | :--- | :--- |
 | `passkey [mcp] init` | `[--tool <name>] [--config <path>] [--dry-run] [--force] [--include-all] [--backup <path>] [--policy allow\|session\|prompt] [-y\|--yes]` | Migrate plaintext MCP server env secrets into OS keychain and wrap configs (`0o600` backup in `<data_dir>/backups/`; defaults wrapped servers to `policy = allow` for headless IDE startup unless `--policy` is passed). |
 | `passkey [mcp] status` | `[--tool <name>] [--json]` | Report `secured`, `exposed`, `partial`, or `no_secrets` status across all detected AI tools. |
-| `passkey [mcp] doctor` | `[--deep] [--json]` | Run keychain, `PATH`, MCP config, backup, rotation age (`--deep`), and HMAC integrity (`--deep`: `policies.json`, `leases.json`, `trusted_projects.json`, `audit.log`) checks. |
+| `passkey [mcp] doctor` | `[--deep] [--json]` | Run keychain, `PATH`, MCP config, backup, rotation age (`--deep`), and HMAC integrity (`--deep`: `policies.json`, `leases.json`, `trusted_projects.json`, `audit.log`) checks. In an interactive terminal, offers an inline checkbox menu to apply safe fixes (`Esc` to skip); stays strictly read-only in `--json`, `--no-input`, non-TTY, and AI agent sessions. |
 | `passkey [mcp] servers` | `[--tool <name>] [--json]` | List configured MCP servers across detected AI clients. |
 | `passkey [mcp] add` | `<server> [--tool <name>] [--fields <F...>] [--policy allow\|session\|prompt]` | Add or update keychain credentials for an MCP server interactively (defaults new entries to `policy = allow` unless `--policy` is passed). |
 | `passkey [mcp] unwrap` | `[--tool <name>] [--server <srv>] [--config <path>] [--restore-secrets] [--dry-run]` | Unwrap `passkey run` MCP configs back to original inline commands (`--restore-secrets` requires interactive human CLI + OS auth for protected entries). |

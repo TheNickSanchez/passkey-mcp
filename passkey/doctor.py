@@ -6,6 +6,9 @@ and the ``passkey_doctor`` MCP tool (structured output). Depth is a flag,
 not a fork.
 """
 
+import contextlib
+import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +18,7 @@ from .mcp_config import (
     BACKUP_SUFFIX,
     MCPConfigError,
     find_passkey_command,
+    get_backups_dir,
     get_mcp_servers,
     get_server_security_status,
     load_config,
@@ -37,6 +41,7 @@ def run_diagnostics(deep: bool = False) -> dict:
     checks: list[dict] = []
     issues: list[str] = []
     recommendations: list[str] = []
+    actions: list[dict] = []
 
     # Check 1: passkey in PATH
     passkey_path = find_passkey_command()
@@ -88,6 +93,7 @@ def run_diagnostics(deep: bool = False) -> dict:
                     "message": f"{adapter.display_name} config found ({len(servers)} servers)",
                 })
 
+                exposed_servers_here: list[str] = []
                 for name, server_config in servers.items():
                     status = get_server_security_status(name, server_config, entries, adapter)
                     if status["status"] == "broken":
@@ -98,6 +104,7 @@ def run_diagnostics(deep: bool = False) -> dict:
                             f"Run 'passkey init --tool {adapter_name}' to secure"
                         )
                     elif status["status"] == "exposed":
+                        exposed_servers_here.append(name)
                         issues.append(
                             f"Server '{name}' has exposed secrets in {adapter.display_name}: "
                             f"{', '.join(status['exposed_secrets'])}"
@@ -105,6 +112,24 @@ def run_diagnostics(deep: bool = False) -> dict:
                         recommendations.append(
                             f"Run 'passkey init --tool {adapter_name}' to secure"
                         )
+
+                if exposed_servers_here:
+                    preview_names = ", ".join(exposed_servers_here[:3])
+                    if len(exposed_servers_here) > 3:
+                        preview_names += f" +{len(exposed_servers_here) - 3}"
+                    srv_word = "server" if len(exposed_servers_here) == 1 else "servers"
+                    actions.append({
+                        "id": f"migrate_mcp:{adapter_name}:{config_path}",
+                        "kind": "migrate_mcp",
+                        "label": (
+                            f"Migrate {len(exposed_servers_here)} exposed {adapter.display_name} "
+                            f"{srv_word} to Keychain ({preview_names})"
+                        ),
+                        "checked_by_default": True,
+                        "tool": adapter_name,
+                        "config_path": str(config_path),
+                        "servers": exposed_servers_here,
+                    })
 
             except (FileNotFoundError, MCPConfigError) as e:
                 checks.append({
@@ -128,9 +153,22 @@ def run_diagnostics(deep: bool = False) -> dict:
                 recommendations.append(
                     f"Remove or move lingering backup: rm '{adjacent_backup}'"
                 )
+                actions.append({
+                    "id": f"quarantine_backup:{adjacent_backup}",
+                    "kind": "quarantine_backup",
+                    "label": (
+                        f"Move lingering {adapter.display_name} backup '{adjacent_backup.name}' "
+                        "to secure backups (0600)"
+                    ),
+                    "checked_by_default": True,
+                    "path": str(adjacent_backup),
+                })
 
     if deep:
-        _deep_checks(checks, issues, recommendations)
+        _deep_checks(checks, issues, recommendations, actions)
+
+    # Deduplicate recommendations while preserving order
+    recommendations = list(dict.fromkeys(recommendations))
 
     summary = {
         "passed": sum(1 for c in checks if c["status"] == "pass"),
@@ -142,11 +180,17 @@ def run_diagnostics(deep: bool = False) -> dict:
         "checks": checks,
         "issues": issues,
         "recommendations": recommendations,
+        "actions": actions,
         "summary": summary,
     }
 
 
-def _deep_checks(checks: list[dict], issues: list[str], recommendations: list[str]) -> None:
+def _deep_checks(
+    checks: list[dict],
+    issues: list[str],
+    recommendations: list[str],
+    actions: list[dict],
+) -> None:
     """Deep-only checks: entry age analysis and bundle file permissions."""
     # Entry age analysis (from secret-free v2 metadata index)
     all_entries = get_all_entry_metas(hydrate_unmigrated=False)
@@ -202,6 +246,13 @@ def _deep_checks(checks: list[dict], issues: list[str], recommendations: list[st
         for path, perms in insecure_bundles:
             issues.append(f"Insecure permissions on {path}: {perms}")
             recommendations.append(f"Fix: chmod 600 '{path}'")
+            actions.append({
+                "id": f"chmod_bundle:{path}",
+                "kind": "chmod_bundle",
+                "label": f"Tighten permissions on '{Path(path).name}' ({perms} -> 0600)",
+                "checked_by_default": True,
+                "path": path,
+            })
     else:
         checks.append({
             "name": "bundle_permissions",
@@ -234,6 +285,12 @@ def _deep_checks(checks: list[dict], issues: list[str], recommendations: list[st
                 "Run 'passkey policy --all session' (or allow/prompt) in your terminal "
                 "to re-authenticate and rebuild policies.json"
             )
+            actions.append({
+                "id": "rebuild_policy_store",
+                "kind": "rebuild_policy_store",
+                "label": "Re-authenticate and rebuild policies.json (session, excluding MCP servers)",
+                "checked_by_default": False,
+            })
 
     # Lease store HMAC & Keychain anchor integrity (when present)
     from .leases import _load_leases_store, get_leases_path
@@ -257,6 +314,12 @@ def _deep_checks(checks: list[dict], issues: list[str], recommendations: list[st
             })
             issues.append(f"Lease store tampering or rollback detected: {e}")
             recommendations.append("Run 'passkey lease revoke --all' to reset active leases")
+            actions.append({
+                "id": "reset_lease_store",
+                "kind": "reset_lease_store",
+                "label": "Reset tampered leases.json (revoke all active leases)",
+                "checked_by_default": True,
+            })
 
     # Trusted projects store HMAC integrity (when present)
     from .project import _load_trust_store, get_trusted_projects_path
@@ -301,3 +364,80 @@ def _deep_checks(checks: list[dict], issues: list[str], recommendations: list[st
         recommendations.append(
             "Inspect audit log with 'passkey audit --verify' or reset with 'passkey audit --clear'"
         )
+
+
+def apply_doctor_action(action: dict) -> str:
+    """Apply a single structured remediation action produced by ``run_diagnostics()``.
+
+    Strictly forbidden for AI agents and headless ``--no-input`` callers.
+    """
+    from .audit import log_operation
+    from .interactive import is_untrusted_agent_caller
+
+    if is_untrusted_agent_caller():
+        log_operation("policy_denied", None, success=False)
+        raise PasskeyError(
+            "Applying doctor remediations is forbidden for AI agents and headless '--no-input' "
+            "sessions. Ask the user to run 'passkey doctor' directly in their terminal.",
+            error_code="DOCTOR_FIX_FORBIDDEN",
+            remediation_command="passkey doctor",
+        )
+
+    kind = str(action.get("kind", ""))
+
+    if kind == "migrate_mcp":
+        from .mcp_commands import cmd_init
+
+        tool_name = str(action["tool"])
+        cfg_path = str(action["config_path"])
+        cmd_init(tool=tool_name, config_path=cfg_path, yes=True)
+        return f"Migrated exposed {tool_name} server(s) to OS Keychain"
+
+    if kind == "quarantine_backup":
+        src = Path(str(action["path"])).expanduser()
+        if src.is_symlink():
+            raise PasskeyError(f"Refusing to quarantine symlinked backup file: '{src}'")
+        if not src.exists():
+            return f"Backup already removed: '{src}'"
+        backups_dir = get_backups_dir()
+        ts = datetime.now().strftime("%Y%m%dT%H%M%S%f")
+        dest = backups_dir / f"{src.name}.{ts}"
+        raw_bytes = src.read_bytes()
+        fd, tmp_path = tempfile.mkstemp(dir=backups_dir, prefix=".quarantine-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw_bytes)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, dest)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+            raise
+        src.unlink()
+        log_operation("doctor_fix", details={"mode": "quarantine_backup"})
+        return f"Moved '{src}' -> '{dest}' (0600)"
+
+    if kind == "chmod_bundle":
+        target = Path(str(action["path"])).expanduser()
+        if target.is_symlink():
+            raise PasskeyError(f"Refusing to modify permissions on symlinked bundle: '{target}'")
+        if not target.exists():
+            return f"Bundle file no longer exists: '{target}'"
+        os.chmod(target, 0o600)
+        log_operation("doctor_fix", details={"mode": "chmod_bundle"})
+        return f"Tightened permissions to 0600 on '{target}'"
+
+    if kind == "rebuild_policy_store":
+        from .commands import cmd_policy_all
+
+        cmd_policy_all("session", exclude_mcp=True, yes=True)
+        return "Rebuilt policies.json (session, excluding MCP servers)"
+
+    if kind == "reset_lease_store":
+        from .leases import ensure_human_lease_mutation, revoke_lease
+
+        ensure_human_lease_mutation("passkey lease revoke --all")
+        revoke_lease(revoke_all=True)
+        return "Reset leases.json (all active leases revoked)"
+
+    raise PasskeyError(f"Unsupported doctor action kind: '{kind}'", error_code="INVALID_USAGE")

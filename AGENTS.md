@@ -2,7 +2,7 @@
 
 Verified 2026-12-01. Package version lives in `pyproject.toml`.
 `passkey --version` reads `importlib.metadata.version("passkey-mcp")`.
-This tree is **0.11.x**, Alpha (live on PyPI).
+This tree is **0.12.x**, Alpha (live on PyPI).
 
 Positioning: local OS-keychain injector for MCP/CLI secrets. Not a team vault.
 

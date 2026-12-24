@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+## 0.12.0 (2026-12-24)
+
+### Added
+
+- **Zero-flag interactive remediation in `passkey doctor` (`passkey/doctor.py`, `passkey/mcp_commands.py`, `passkey/interactive.py`)**: when `passkey doctor` (or `passkey doctor --deep`) detects actionable issues in an interactive human terminal, it now displays an inline `Fix issues now?` checkbox picker (`Space` to toggle, `Enter` to apply, `Esc` to skip) with zero extra flags required—supporting one-step migration of exposed MCP servers (`migrate_mcp`), safe `0o600` quarantine of lingering adjacent `.backup` files into `<data_dir>/backups/` (`quarantine_backup`), tightening loose `.enc` bundle permissions to `0o600` (`chmod_bundle`), and authenticated recovery of tampered `policies.json` (`rebuild_policy_store`) or `leases.json` (`reset_lease_store`), followed by an automatic re-check summary.
+- **Esc-friendly checkbox helper (`ask_checkbox`)**: added `ask_checkbox()` in `passkey/interactive.py` with clean `Esc` cancellation matching `ask_select()`.
+
+### Changed
+
+- **Structured `actions` & deduplicated `recommendations` in `run_diagnostics()`**: `passkey doctor --json` and MCP `passkey_doctor` now include a secret-free `actions` array grouping exposed MCP servers per tool/config and deduplicating repeated recommendations while remaining 100% read-only and non-interactive in `--json`, `--no-input`, non-TTY, and AI agent contexts.
+
+### Security
+
+- **Human-only doctor remediation & symlink guards (`DOCTOR_FIX_FORBIDDEN`)**: `apply_doctor_action()` hard-blocks AI agent harnesses and `--no-input` callers (`DOCTOR_FIX_FORBIDDEN`, logged as `policy_denied`), honors global `require-auth` when enabled, and refuses symlink targets before quarantining `.backup` files or changing `.enc` bundle permissions.
+
 ## 0.11.1 (2026-12-24)
 
 ### Security

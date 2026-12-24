@@ -544,18 +544,80 @@ def cmd_status(
 # ---------------------------------------------------------------------------
 
 
+def _prompt_and_apply_doctor_actions(actions: list[dict], *, deep: bool = False) -> None:
+    """Interactively offer safe one-step fixes for detected doctor issues (Esc to skip)."""
+    import questionary
+
+    from .doctor import apply_doctor_action, run_diagnostics
+    from .interactive import _CANCEL, ask_checkbox, is_untrusted_agent_caller
+
+    if not actions or is_untrusted_agent_caller():
+        return
+
+    print()
+    choices = [
+        questionary.Choice(
+            title=str(act["label"]),
+            value=act,
+            checked=bool(act.get("checked_by_default", True)),
+        )
+        for act in actions
+    ]
+    selected = ask_checkbox(
+        "Fix issues now?",
+        choices=choices,
+        instruction="(Space to toggle, Enter to apply, Esc to skip)",
+        escape_value=_CANCEL,
+    )
+
+    if selected is None or selected is _CANCEL or not selected:
+        print("No changes made.")
+        return
+
+    from .cli import _require_auth
+
+    _require_auth("apply doctor fixes")
+
+    print()
+    succeeded = 0
+    failed = 0
+    for act in selected:
+        try:
+            summary = apply_doctor_action(act)
+            print(f"  [\u2713] {summary}")
+            succeeded += 1
+        except PasskeyError as e:
+            print(f"  [\u2717] {act.get('label', act.get('kind', 'action'))}: {e}", file=sys.stderr)
+            failed += 1
+
+    print()
+    after = run_diagnostics(deep=deep)
+    remaining = len(after["issues"])
+    if remaining == 0:
+        print(f"Applied {succeeded} fix(es). All checks passed!")
+    else:
+        print(
+            f"Applied {succeeded} fix(es)"
+            + (f" ({failed} failed)" if failed else "")
+            + f". {remaining} issue(s) remaining."
+        )
+
+
 def cmd_doctor(deep: bool = False, *, json_output: bool = False) -> int:
     """Run diagnostics across all detected MCP tool configs.
 
     Thin CLI printer over doctor.run_diagnostics — the single
     implementation shared with the passkey_doctor MCP tool.
+    In interactive terminals, offers one-step remediation actions (Esc to skip).
     """
     from .doctor import run_diagnostics
+    from .interactive import can_prompt_interactively
 
     result = run_diagnostics(deep=deep)
     checks = result["checks"]
     issues = result["issues"]
     recommendations = result["recommendations"]
+    actions = result.get("actions", [])
 
     if json_output:
         print(json.dumps(result, indent=2))
@@ -579,6 +641,8 @@ def cmd_doctor(deep: bool = False, *, json_output: bool = False) -> int:
         print("Recommendations:")
         for i, rec in enumerate(recommendations, 1):
             print(f"  {i}. {rec}")
+        if actions and can_prompt_interactively():
+            _prompt_and_apply_doctor_actions(actions, deep=deep)
     else:
         print()
         print("All checks passed!")

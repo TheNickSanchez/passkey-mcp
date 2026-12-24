@@ -90,13 +90,15 @@ time (`session` mints a `10m` process-tree lease bound to
 every access unless an explicit `passkey access` / `passkey lease grant` pass
 is active). Plaintext `passkey export`, encrypted `export --encrypt`,
 `passkey unwrap --restore-secrets`, `passkey delete`, `passkey audit --clear`,
+interactive `passkey doctor` remediations (`apply_doctor_action`),
 and explicit access pass mutations (`passkey access` / `passkey lease` grant
 and revoke, including `--all`) are restricted to interactive human CLI sessions
 and enforce OS authentication for protected entries (`EXPORT_FORBIDDEN`,
-`UNWRAP_SECRETS_FORBIDDEN`, `DELETE_FORBIDDEN`, `AUDIT_CLEAR_FORBIDDEN`, and
-`LEASE_MUTATION_FORBIDDEN` block AI agents and `--no-input` callers, inspecting
-both environment markers and the OS parent-PID chain while allowing read-only
-inspection). Newly created entries (`passkey new`, `passkey request` without
+`UNWRAP_SECRETS_FORBIDDEN`, `DELETE_FORBIDDEN`, `AUDIT_CLEAR_FORBIDDEN`,
+`DOCTOR_FIX_FORBIDDEN`, and `LEASE_MUTATION_FORBIDDEN` block AI agents and
+`--no-input` callers, inspecting both environment markers and the OS parent-PID
+chain while allowing read-only inspection; doctor backup quarantine and bundle
+`chmod` also refuse symlinks). Newly created entries (`passkey new`, `passkey request` without
 `--policy`, and net-new `passkey upload` entries with default `"allow"` policy)
 inherit `default-policy` from `<data_dir>/settings.json` (`"session"` when
 macOS `LAContext` is available, `"allow"` on Windows or headless/Linux), while
