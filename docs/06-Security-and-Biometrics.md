@@ -14,16 +14,16 @@ How `passkey-mcp` layers OS keychain ACLs, native macOS Touch ID (`LAContext`), 
 | :--- | :---: | :--- |
 | Plaintext API keys in `mcp.json`, `.env`, or git history | **Yes** | Credentials live in OS keychain; repos store `passkey://` pointers only; `passkey inject` & `mount` refuse git-exposed paths. |
 | Secrets leaking into LLM context via MCP tools or `--json` | **Yes** | All 13 MCP tools and `--json` outputs return entry names, field keys, and status metadata—**never secret values**. |
-| Secrets printed to `stdout`/`stderr` by crashes or debug logs | **Yes** | `SecretMasker` scrubs raw UTF-8 and JSON-escaped secret values (`len >= 4`) to `<concealed by passkey>` across pipe chunk boundaries. |
+| Secrets printed to `stdout`/`stderr` by crashes or debug logs | **Yes** | `SecretMasker` scrubs raw UTF-8, JSON-escaped (`len >= 4`), URL-encoded, and Base64 (`len >= 8`) secret values to `<concealed by passkey>` across pipe chunk boundaries (`--no-masking` blocked for agents). |
 | Secrets exposed in `ps` process `argv` or shell history | **Yes** | CLI never accepts secret values or `pk1:` share tokens on `argv`; interactive input uses masked TTY (`prompt_secret`) / `getpass`, and `passkey request` uses `osascript -` stdin + env attributes. |
-| Untrusted repo `.env.passkey` / `.passkey.toml` exfiltration | **Yes** | SHA-256 manifest digest verified against HMAC-signed `trusted_projects.json` (`__trust_hmac_key__` in keychain); requires Touch ID / human approval. |
-| Agent editing `leases.json`, `trusted_projects.json`, `policies.json`, or `audit.log` | **Yes** | All four stores are authenticated with independent 256-bit HMAC-SHA256 keys stored in the OS keychain (`0o600` on disk); `__policy_hmac_key__` additionally anchors the SHA-256 digest and record count of `policies.json` to block edit, rollback/replay, and file-deletion attacks. |
+| Untrusted repo `.env.passkey` / `.passkey.toml` exfiltration | **Yes** | SHA-256 manifest digest verified against HMAC-signed `trusted_projects.json` (`__trust_hmac_key__` in keychain) on both `passkey exec` and directory-scoped `passkey plugin run` (symlinks rejected); requires Touch ID / human approval. |
+| Agent editing or replaying `leases.json`, `trusted_projects.json`, `policies.json`, or `audit.log` | **Yes** | All four stores are serialized with advisory locks and authenticated with independent 256-bit HMAC-SHA256 keys stored in the OS keychain (`0o600` on disk); `__policy_hmac_key__` and `__lease_hmac_key__` (`pk_lease_v1`) additionally anchor SHA-256 digests and counts to block edit, rollback/replay, and deletion attacks. |
 | Local tampering of `entries.json` (`policy` downgrade to `allow`) | **Yes** | `entries.json` caches secret-free discovery metadata only; all secret-releasing paths (`run`, `exec`, `inject`, `mount`, `plugin run`, `browser-fill`) enforce the authoritative `policy` from HMAC-anchored `policies.json` + the OS Keychain payload and self-heal `entries.json`. |
 | Same-UID malware / root compromise on an unlocked machine | **No (OS boundary)** | Same-UID processes can inspect child `/proc/<pid>/environ` or call `keyring` under the same Python binary ACL on macOS. Use `policy = prompt` / `session` for defense-in-depth. |
 
 ### Platform Keychain & Auth Reality
 
-* **macOS (Strongest):** Backed by macOS Login Keychain ACLs + native `LocalAuthentication.framework` (`LAContext` Touch ID / Apple Watch / passcode via `ctypes`, with `sudo -v` fallback). *(Note: for virtualenv/`pipx` installs, macOS Keychain binds the item ACL to the underlying `python3` binary.)*
+* **macOS (Strongest):** Backed by macOS Login Keychain ACLs + native `LocalAuthentication.framework` (`LAContext` Touch ID / Apple Watch / passcode via `ctypes`, with `sudo -k -v` fallback that invalidates cached sudo timestamps). *(Note: for virtualenv/`pipx` installs, macOS Keychain binds the item ACL to the underlying `python3` binary.)*
 * **Linux (Best-Effort):** Backed by Freedesktop Secret Service (`gnome-keyring` / `KWallet`); extra OS auth uses `pkexec` (with `sudo` fallback). Requires an unlocked keyring daemon.
 * **Windows (Best-Effort):** Backed by Windows Credential Manager ACLs. Extra OS auth (`require-auth` / `prompt`) is a documented no-op because Windows UAC cannot authenticate the current non-elevated process in place.
 
@@ -77,9 +77,9 @@ passkey config agent-session-lease-ttl 30m
 
 ### Asymmetric Step-Up Auth & Agent Block on Policy Relaxations
 
-Policy transitions follow a strict one-way ratchet (`allow < session < prompt`) across `passkey policy`, `passkey policy --all`, `passkey config default-policy`, `passkey request` / `passkey_request_secret`, `passkey init --force --policy`, and `passkey import --mode overwrite`:
+Policy transitions follow a strict one-way ratchet (`allow < session < prompt`) across `passkey policy`, `passkey policy --all`, `passkey config` (including `default-policy`, `require-auth off`, `mcp-write-tools on`, `mcp-browser-broker on`, and increasing `agent-session-lease-ttl`), `passkey request` / `passkey_request_secret`, `passkey init --force --policy`, `passkey mcp add --policy`, and `passkey import --mode overwrite`:
 * **Zero-Prompt Tightening:** Upgrading `allow -> session`, `allow -> prompt`, or `session -> prompt` requires **0** OS authentication prompts.
-* **Hard-Block for AI Agents & MCP (`POLICY_DOWNGRADE_FORBIDDEN`):** Any attempt to weaken an entry's policy or `default-policy` from an AI coding agent harness (`CLAUDECODE`, `CURSOR_AGENT`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `CODEX_ENV`, `OPENAI_CODEX`—ignoring `PASSKEY_ALLOW_INTERACTIVE=1`), `--no-input` mode, or `passkey_request_secret` fails immediately with `POLICY_DOWNGRADE_FORBIDDEN` (`0` Touch ID popup spam) and records `policy_denied` in `audit.log`.
+* **Hard-Block for AI Agents & MCP (`POLICY_DOWNGRADE_FORBIDDEN`):** Any attempt to weaken an entry's policy or relax a security setting from an AI coding agent harness (detected via both environment markers and the OS parent-PID chain—ignoring `PASSKEY_ALLOW_INTERACTIVE=1`), `--no-input` mode, or `passkey_request_secret` fails immediately with `POLICY_DOWNGRADE_FORBIDDEN` (`0` Touch ID popup spam) and records `policy_denied` in `audit.log`. Likewise, plaintext `passkey export`, `passkey unwrap --restore-secrets`, `passkey delete`, and `passkey audit --clear` block AI agents and enforce biometric step-up for protected entries.
 * **1-Tap Biometric Step-Up for Humans (`BIOMETRIC_DENIED` on cancel):** Relaxing a policy in a human terminal session (including integrated VS Code / Cursor terminals or stripped `env -i` shells) unconditionally prompts `LAContext` Touch ID / OS auth **once per command** (even when `passkey policy --all allow` updates dozens of entries).
 
 ### `O(1)` Zero-Secret-Touch Policy Store (`policies.json` + `__policy_hmac_key__`)
@@ -152,7 +152,7 @@ passkey audit --summary --json
 passkey audit --verify
 passkey audit --verify --json
 
-# Run extended security diagnostics (entry rotation age + bundle permissions + audit chain)
+# Run extended security diagnostics (entry rotation age + bundle permissions + all 4 HMAC stores)
 passkey doctor --deep --json
 ```
 

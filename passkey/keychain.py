@@ -105,9 +105,19 @@ def _is_lock_stale() -> bool:
     lock_file = _get_lock_file()
     try:
         pid_str = lock_file.read_text().strip()
+        if not pid_str:
+            # Guard against 0-byte window between os.open(O_CREAT|O_EXCL) and os.write(pid)
+            age = time.time() - lock_file.stat().st_mtime
+            return age > 2.0
         pid = int(pid_str)
         return not _is_process_alive(pid)
-    except (ValueError, OSError):
+    except ValueError:
+        try:
+            age = time.time() - lock_file.stat().st_mtime
+            return age > 2.0
+        except OSError:
+            return True
+    except OSError:
         return True
 
 
@@ -882,6 +892,8 @@ def set_entry_policy(
                 error_code="ENTRY_NOT_FOUND",
                 entry=name,
             )
+        # Reload authoritative policy store after Touch ID wait to avoid clobbering concurrent writes
+        policies_map, pol_key = _load_policy_store_with_key_nolock()
         policies_map[name] = policy
         _save_policy_store_nolock(policies_map, key_hex=pol_key)
 
@@ -998,6 +1010,8 @@ def bulk_update_policies(
 
     with _metadata_lock():
         meta_map = _read_index_nolock()
+        # Reload authoritative policy store after Touch ID wait to avoid clobbering concurrent writes
+        policies_map, pol_key = _load_policy_store_with_key_nolock()
         _apply_updates(meta_map, policies_map, pol_key)
 
     return updated, unchanged

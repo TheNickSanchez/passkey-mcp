@@ -106,9 +106,19 @@ class TestCmdConfig:
         assert "require-auth = False" in capsys.readouterr().out
 
     def test_set_on_off(self, capsys):
+        from unittest.mock import patch
+
         cmd_config("require-auth", "on")
         assert require_auth_enabled() is True
-        cmd_config("require-auth", "off")
+        # Disabling require-auth requires OS auth step-up
+        with (
+            patch("passkey.auth.authenticate", return_value=False),
+            pytest.raises(PasskeyError, match="Authentication required"),
+        ):
+            cmd_config("require-auth", "off")
+        assert require_auth_enabled() is True
+        with patch("passkey.auth.authenticate", return_value=True):
+            cmd_config("require-auth", "off")
         assert require_auth_enabled() is False
 
     def test_set_invalid_value(self):

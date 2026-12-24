@@ -98,7 +98,7 @@ Once connected, agents gain **13 secret-free MCP tools** (`passkey_find`, `passk
 
 ### 1. Real-Time Stream Scrubbing (`SecretMasker`)
 
-Even if a test crash, traceback, or rogue `print(os.environ)` dumps an injected token, `passkey` scrubs raw UTF-8 and JSON-escaped secret values (`len >= 4`, across pipe chunk boundaries) before they reach terminal scrollback or LLM context:
+Even if a test crash, traceback, or rogue `print(os.environ)` dumps an injected token, `passkey` scrubs raw UTF-8, JSON-escaped (`len >= 4`), URL-encoded, and Base64 (`len >= 8`) secret values across pipe chunk boundaries before they reach terminal scrollback or LLM context:
 
 ```bash
 $ passkey run -q stripe -- python3 -c 'import os; print("Token:", os.environ["STRIPE_SECRET_KEY"])'

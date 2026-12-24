@@ -1,5 +1,6 @@
 """Cross-platform directory resolution for passkey data and config."""
 
+import contextlib
 import os
 import sys
 from pathlib import Path
@@ -65,6 +66,38 @@ def ensure_data_dir() -> Path:
     if sys.platform != "win32":
         _chmod_data_dir_if_loose(data_dir)
     return data_dir
+
+
+@contextlib.contextmanager
+def file_lock(lock_name: str):
+    """Cross-platform advisory file lock stored in <data_dir>/<lock_name>."""
+    data_dir = ensure_data_dir()
+    lock_path = data_dir / lock_name
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if sys.platform == "win32":
+            import msvcrt  # type: ignore[import-not-found]
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                import msvcrt  # type: ignore[import-not-found]
+
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def check_migration_needed() -> bool:

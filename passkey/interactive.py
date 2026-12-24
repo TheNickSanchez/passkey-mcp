@@ -73,12 +73,51 @@ def is_agent_subprocess() -> bool:
     return False
 
 
+# Processes that are exclusively AI coding agents / MCP servers (never human terminals)
+_STRICT_AGENT_PROCS: tuple[str, ...] = (
+    "claude",
+    "codex",
+    "gemini",
+    "agy",
+    "antigravity",
+    "opencode",
+    "passkey-mcp-server",
+)
+
+# IDE processes that host both human integrated terminals (TTY) and headless agent tools (non-TTY)
+_IDE_AGENT_PROCS: tuple[str, ...] = (
+    "cursor",
+    "windsurf",
+    "zed",
+)
+
+
+def _is_agent_ancestor_process() -> bool:
+    """Inspect the OS parent-PID chain to catch AI agents even when env vars are stripped."""
+    from .audit import _walk_ppid_chain
+
+    try:
+        chain = _walk_ppid_chain()
+    except Exception:
+        return False
+
+    has_tty = bool(sys.stdin.isatty() and sys.stdout.isatty())
+    for item in chain:
+        comm_lower = str(item.get("comm", "")).lower().lstrip("-")
+        if any(proc in comm_lower for proc in _STRICT_AGENT_PROCS):
+            return True
+        if not has_tty and any(proc in comm_lower for proc in _IDE_AGENT_PROCS):
+            return True
+    return False
+
+
 def is_untrusted_agent_caller() -> bool:
     """Return True when invoked from an AI agent harness or --no-input mode.
 
-    Deliberately ignores PASSKEY_ALLOW_INTERACTIVE=1 so an unhooked CLI agent
-    cannot self-bypass policy downgrade blocks by setting an environment variable,
-    while keeping human integrated IDE terminals (VSCODE_PID, CURSOR_TRACE_ID)
+    Deliberately ignores PASSKEY_ALLOW_INTERACTIVE=1 and checks both environment
+    markers and the OS parent-PID chain so an unhooked CLI agent cannot bypass
+    security blocks by setting or clearing environment variables, while keeping
+    human integrated IDE terminals (VSCODE_PID, CURSOR_TRACE_ID on a TTY)
     interactive.
     """
     if is_no_input_forced():
@@ -87,7 +126,7 @@ def is_untrusted_agent_caller() -> bool:
         val = os.environ.get(var, "").strip().lower()
         if val not in ("", "0", "false", "no"):
             return True
-    return False
+    return _is_agent_ancestor_process()
 
 
 # Custom style for passkey prompts

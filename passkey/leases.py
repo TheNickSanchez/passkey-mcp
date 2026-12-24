@@ -22,12 +22,13 @@ from .audit import (
     get_session_anchor,
     log_operation,
 )
-from .dirs import ensure_data_dir, get_data_dir
+from .dirs import ensure_data_dir, file_lock, get_data_dir
 from .keychain import KeychainAccessError, PasskeyError, get_entry_meta
 from .models import Entry, is_valid_name
 
 LEASE_HMAC_SERVICE = "passkey"
 LEASE_HMAC_KEY_NAME = "__lease_hmac_key__"
+LEASE_ANCHOR_VERSION = "pk_lease_v1"
 MAX_TTL_SECONDS = 7 * 24 * 3600  # 7 days max
 DAY_PASS_SECONDS = 8 * 3600  # 8-hour workday pass ('d' / 'day' / 'today')
 WORKWEEK_SECONDS = 5 * 86400  # 5-day workweek pass ('w' / 'week' / 'workweek')
@@ -59,38 +60,84 @@ def _fallback_lease_key_path() -> Path:
     return ensure_data_dir() / ".lease_hmac_key"
 
 
-def _get_or_create_lease_hmac_key() -> bytes:
-    """Load or generate 32-byte lease HMAC key in keyring (with 0o600 file fallback)."""
+def _parse_lease_anchor_raw(raw_text: str) -> tuple[bytes, str | None, int | None] | None:
+    """Parse either a 'pk_lease_v1' JSON anchor or a legacy 64-char hex HMAC key."""
+    stripped = raw_text.strip()
+    if not stripped:
+        return None
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+        except (json.JSONDecodeError, TypeError):
+            return None
+        if not isinstance(parsed, dict) or parsed.get("v") != LEASE_ANCHOR_VERSION:
+            return None
+        key_hex = parsed.get("k")
+        digest = parsed.get("digest")
+        count = parsed.get("count")
+        if (
+            not isinstance(key_hex, str)
+            or len(key_hex) < 64
+            or not isinstance(digest, str)
+            or len(digest) != 64
+            or isinstance(count, bool)
+            or not isinstance(count, int)
+            or count < 0
+        ):
+            return None
+        try:
+            return bytes.fromhex(key_hex), digest, count
+        except ValueError:
+            return None
+    if len(stripped) >= 64:
+        try:
+            return bytes.fromhex(stripped), None, None
+        except ValueError:
+            return None
+    return None
+
+
+def _get_or_create_lease_anchor() -> tuple[bytes, str | None, int | None]:
+    """Load or generate 32-byte lease HMAC key & optional digest anchor in keyring."""
     key_file = _fallback_lease_key_path()
     try:
         stored = keyring.get_password(LEASE_HMAC_SERVICE, LEASE_HMAC_KEY_NAME)
-        if stored and len(stored.strip()) >= 64:
-            key_bytes = bytes.fromhex(stored.strip())
+        if stored:
+            parsed = _parse_lease_anchor_raw(stored)
+            if parsed is not None:
+                if key_file.exists():
+                    with contextlib.suppress(OSError):
+                        key_file.unlink()
+                return parsed
+
+        adopted_raw: str | None = None
+        adopted_parsed: tuple[bytes, str | None, int | None] | None = None
+        if key_file.exists():
+            with contextlib.suppress(OSError):
+                cand = key_file.read_text(encoding="utf-8").strip()
+                adopted_parsed = _parse_lease_anchor_raw(cand)
+                if adopted_parsed is not None:
+                    adopted_raw = cand
+
+        if adopted_raw is not None and adopted_parsed is not None:
+            keyring.set_password(LEASE_HMAC_SERVICE, LEASE_HMAC_KEY_NAME, adopted_raw)
             if key_file.exists():
                 with contextlib.suppress(OSError):
                     key_file.unlink()
-            return key_bytes
+            return adopted_parsed
 
-        adopted_hex: str | None = None
-        if key_file.exists():
-            with contextlib.suppress(OSError, ValueError):
-                cand = key_file.read_text(encoding="utf-8").strip()
-                if len(cand) >= 64:
-                    bytes.fromhex(cand)
-                    adopted_hex = cand
-
-        new_hex = adopted_hex or secrets.token_hex(32)
+        new_hex = secrets.token_hex(32)
         keyring.set_password(LEASE_HMAC_SERVICE, LEASE_HMAC_KEY_NAME, new_hex)
         if key_file.exists():
             with contextlib.suppress(OSError):
                 key_file.unlink()
-        return bytes.fromhex(new_hex)
+        return bytes.fromhex(new_hex), None, None
     except (KeyringError, ValueError) as e:
         if key_file.exists():
-            try:
-                return bytes.fromhex(key_file.read_text(encoding="utf-8").strip())
-            except (OSError, ValueError):
-                pass
+            with contextlib.suppress(OSError):
+                fb_parsed = _parse_lease_anchor_raw(key_file.read_text(encoding="utf-8"))
+                if fb_parsed is not None:
+                    return fb_parsed
         if isinstance(e, KeyringError) and get_leases_path().exists():
             raise KeychainAccessError(
                 f"Failed to access Keychain to verify leases.json: {e}"
@@ -99,12 +146,21 @@ def _get_or_create_lease_hmac_key() -> bytes:
         fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(new_hex + "\n")
-        return bytes.fromhex(new_hex)
+        return bytes.fromhex(new_hex), None, None
+
+
+def _get_or_create_lease_hmac_key() -> bytes:
+    """Load or generate 32-byte lease HMAC key in keyring (with 0o600 file fallback)."""
+    key, _, _ = _get_or_create_lease_anchor()
+    return key
+
+
+def _canonical_leases_bytes(leases_dict: dict) -> bytes:
+    return json.dumps(leases_dict, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def _compute_leases_hmac(key: bytes, leases_dict: dict) -> str:
-    canonical = json.dumps(leases_dict, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hmac.new(key, canonical, hashlib.sha256).hexdigest()
+    return hmac.new(key, _canonical_leases_bytes(leases_dict), hashlib.sha256).hexdigest()
 
 
 def parse_ttl(raw: str | int) -> int:
@@ -151,8 +207,8 @@ def _all_records_expired_or_exhausted(leases_map: dict, now: float) -> bool:
 
 
 def _load_leases_store() -> tuple[dict[str, dict], bytes]:
-    """Load and verify HMAC of leases.json, returning (leases_map, hmac_key)."""
-    key = _get_or_create_lease_hmac_key()
+    """Load and verify HMAC + Keychain digest anchor of leases.json."""
+    key, expected_digest, expected_count = _get_or_create_lease_anchor()
     path = get_leases_path()
     if not path.exists():
         return {}, key
@@ -172,7 +228,8 @@ def _load_leases_store() -> tuple[dict[str, dict], bytes]:
             "Lease store integrity check failed: missing leases payload or HMAC signature"
         )
 
-    expected_hmac = _compute_leases_hmac(key, leases_map)
+    canonical = _canonical_leases_bytes(leases_map)
+    expected_hmac = hmac.new(key, canonical, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(stored_hmac, expected_hmac):
         if _all_records_expired_or_exhausted(leases_map, time.time()):
             _save_leases_store({}, key)
@@ -184,17 +241,65 @@ def _load_leases_store() -> tuple[dict[str, dict], bytes]:
             remediation_command="passkey lease revoke --all",
         )
 
+    if expected_digest is not None:
+        actual_digest = hashlib.sha256(canonical).hexdigest()
+        if not hmac.compare_digest(actual_digest, expected_digest) or (
+            expected_count is not None and len(leases_map) != expected_count
+        ):
+            if _all_records_expired_or_exhausted(leases_map, time.time()):
+                _save_leases_store({}, key)
+                return {}, key
+            raise PasskeyError(
+                "Lease store integrity check failed: leases.json digest mismatch against "
+                "Keychain anchor (rollback/replay detected). "
+                "Run 'passkey lease revoke --all' to reset active leases.",
+                error_code="LEASE_STORE_TAMPERED",
+                remediation_command="passkey lease revoke --all",
+            )
+
     return dict(leases_map), key
 
 
 def _save_leases_store(leases_map: dict[str, dict], key: bytes) -> None:
-    """Atomically write HMAC-signed leases.json with 0o600 permissions."""
+    """Atomically write HMAC-signed leases.json (0o600) and update Keychain digest anchor."""
     ensure_data_dir()
     path = get_leases_path()
+    canonical = _canonical_leases_bytes(leases_map)
+    digest = hashlib.sha256(canonical).hexdigest()
+    mac = hmac.new(key, canonical, hashlib.sha256).hexdigest()
+
+    anchor_str = json.dumps(
+        {
+            "v": LEASE_ANCHOR_VERSION,
+            "k": key.hex(),
+            "digest": digest,
+            "count": len(leases_map),
+        },
+        separators=(",", ":"),
+    )
+    key_file = _fallback_lease_key_path()
+    used_fallback = key_file.exists()
+    if not used_fallback:
+        try:
+            keyring.set_password(LEASE_HMAC_SERVICE, LEASE_HMAC_KEY_NAME, anchor_str)
+        except KeyringError:
+            used_fallback = True
+    if used_fallback:
+        fd_fb, tmp_fb = tempfile.mkstemp(dir=key_file.parent, prefix=".leasekey-", suffix=".tmp")
+        try:
+            with os.fdopen(fd_fb, "w", encoding="utf-8") as f:
+                f.write(anchor_str + "\n")
+            os.chmod(tmp_fb, 0o600)
+            os.replace(tmp_fb, key_file)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_fb)
+            raise
+
     payload = {
         "version": 1,
         "leases": leases_map,
-        "hmac": _compute_leases_hmac(key, leases_map),
+        "hmac": mac,
     }
     fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".leases-", suffix=".tmp")
     try:
@@ -337,23 +442,24 @@ def grant_lease(
 
         require_auth(f"grant lease for '{entry_name}'")
 
-    leases_map, key = _load_leases_store()
-    now = time.time()
-    _prune_expired(leases_map, now)
+    with file_lock("leases.lock"):
+        leases_map, key = _load_leases_store()
+        now = time.time()
+        _prune_expired(leases_map, now)
 
-    expires_at = now + ttl_seconds
-    lease_record = {
-        "entry": entry_name,
-        "granted_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
-        "expires_at": expires_at,
-        "expires_at_iso": datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat(),
-        "ttl_seconds": ttl_seconds,
-        "max_uses": max_uses,
-        "remaining_uses": max_uses,
-        "granted_by": detect_actor().get("client", "terminal"),
-    }
-    leases_map[entry_name] = lease_record
-    _save_leases_store(leases_map, key)
+        expires_at = now + ttl_seconds
+        lease_record = {
+            "entry": entry_name,
+            "granted_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+            "expires_at": expires_at,
+            "expires_at_iso": datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat(),
+            "ttl_seconds": ttl_seconds,
+            "max_uses": max_uses,
+            "remaining_uses": max_uses,
+            "granted_by": detect_actor().get("client", "terminal"),
+        }
+        leases_map[entry_name] = lease_record
+        _save_leases_store(leases_map, key)
 
     log_operation(
         "lease_grant",
@@ -435,26 +541,27 @@ def grant_leases_bulk(
 
         require_auth(f"grant {dur_label} access for {len(targets)} entries")
 
-    leases_map, key = _load_leases_store()
-    now = time.time()
-    _prune_expired(leases_map, now)
-    expires_at = now + ttl_seconds
-    granted_iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
-    expires_iso = datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat()
-    actor_client = detect_actor().get("client", "terminal")
+    with file_lock("leases.lock"):
+        leases_map, key = _load_leases_store()
+        now = time.time()
+        _prune_expired(leases_map, now)
+        expires_at = now + ttl_seconds
+        granted_iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
+        expires_iso = datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat()
+        actor_client = detect_actor().get("client", "terminal")
 
-    for name in targets:
-        leases_map[name] = {
-            "entry": name,
-            "granted_at": granted_iso,
-            "expires_at": expires_at,
-            "expires_at_iso": expires_iso,
-            "ttl_seconds": ttl_seconds,
-            "max_uses": max_uses,
-            "remaining_uses": max_uses,
-            "granted_by": actor_client,
-        }
-    _save_leases_store(leases_map, key)
+        for name in targets:
+            leases_map[name] = {
+                "entry": name,
+                "granted_at": granted_iso,
+                "expires_at": expires_at,
+                "expires_at_iso": expires_iso,
+                "ttl_seconds": ttl_seconds,
+                "max_uses": max_uses,
+                "remaining_uses": max_uses,
+                "granted_by": actor_client,
+            }
+        _save_leases_store(leases_map, key)
 
     log_operation(
         "lease_grant",
@@ -489,31 +596,32 @@ def grant_session_lease(
     anchor: dict,
 ) -> dict:
     """Mint an HMAC-signed session lease bound to (anchor['pid'], anchor['start_time'])."""
-    leases_map, key = _load_leases_store()
-    now = time.time()
-    _prune_expired(leases_map, now)
+    with file_lock("leases.lock"):
+        leases_map, key = _load_leases_store()
+        now = time.time()
+        _prune_expired(leases_map, now)
 
-    anchor_pid = int(anchor["pid"])
-    start_time = str(anchor["start_time"])
-    client_label = str(anchor.get("client") or "terminal")
-    expires_at = now + ttl_seconds
-    store_key = f"{entry_name}@session:{anchor_pid}"
+        anchor_pid = int(anchor["pid"])
+        start_time = str(anchor["start_time"])
+        client_label = str(anchor.get("client") or "terminal")
+        expires_at = now + ttl_seconds
+        store_key = f"{entry_name}@session:{anchor_pid}"
 
-    lease_record = {
-        "entry": entry_name,
-        "lease_kind": "session",
-        "session_pid": anchor_pid,
-        "session_start_time": start_time,
-        "granted_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
-        "expires_at": expires_at,
-        "expires_at_iso": datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat(),
-        "ttl_seconds": ttl_seconds,
-        "max_uses": None,
-        "remaining_uses": None,
-        "granted_by": client_label,
-    }
-    leases_map[store_key] = lease_record
-    _save_leases_store(leases_map, key)
+        lease_record = {
+            "entry": entry_name,
+            "lease_kind": "session",
+            "session_pid": anchor_pid,
+            "session_start_time": start_time,
+            "granted_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+            "expires_at": expires_at,
+            "expires_at_iso": datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat(),
+            "ttl_seconds": ttl_seconds,
+            "max_uses": None,
+            "remaining_uses": None,
+            "granted_by": client_label,
+        }
+        leases_map[store_key] = lease_record
+        _save_leases_store(leases_map, key)
 
     log_operation(
         "lease_grant",
@@ -529,42 +637,43 @@ def grant_session_lease(
 
 def consume_lease(entry_name: str, *, allow_session: bool = True) -> bool:
     """Check and consume 1 use of an active lease for entry_name, if present."""
-    leases_map, key = _load_leases_store()
-    now = time.time()
-    mutated = _prune_expired(leases_map, now)
+    with file_lock("leases.lock"):
+        leases_map, key = _load_leases_store()
+        now = time.time()
+        mutated = _prune_expired(leases_map, now)
 
-    selected_key: str | None = None
-    explicit = leases_map.get(entry_name)
-    if explicit is not None and explicit.get("lease_kind") != "session":
-        valid, _ = _is_session_lease_valid_for_caller(explicit)
-        if valid:
-            selected_key = entry_name
+        selected_key: str | None = None
+        explicit = leases_map.get(entry_name)
+        if explicit is not None and explicit.get("lease_kind") != "session":
+            valid, _ = _is_session_lease_valid_for_caller(explicit)
+            if valid:
+                selected_key = entry_name
 
-    if selected_key is None and allow_session:
-        for k, cand in leases_map.items():
-            if cand.get("entry") == entry_name and cand.get("lease_kind") == "session":
-                valid, _ = _is_session_lease_valid_for_caller(cand)
-                if valid:
-                    selected_key = k
-                    break
+        if selected_key is None and allow_session:
+            for k, cand in leases_map.items():
+                if cand.get("entry") == entry_name and cand.get("lease_kind") == "session":
+                    valid, _ = _is_session_lease_valid_for_caller(cand)
+                    if valid:
+                        selected_key = k
+                        break
 
-    if selected_key is None:
+        if selected_key is None:
+            if mutated:
+                _save_leases_store(leases_map, key)
+            return False
+
+        lease = leases_map[selected_key]
+        rem = lease.get("remaining_uses")
+        if isinstance(rem, int):
+            rem -= 1
+            if rem <= 0:
+                del leases_map[selected_key]
+            else:
+                lease["remaining_uses"] = rem
+            mutated = True
+
         if mutated:
             _save_leases_store(leases_map, key)
-        return False
-
-    lease = leases_map[selected_key]
-    rem = lease.get("remaining_uses")
-    if isinstance(rem, int):
-        rem -= 1
-        if rem <= 0:
-            del leases_map[selected_key]
-        else:
-            lease["remaining_uses"] = rem
-        mutated = True
-
-    if mutated:
-        _save_leases_store(leases_map, key)
 
     log_operation("lease_consume", entry_name)
     return True
@@ -574,10 +683,11 @@ def list_leases() -> list[dict]:
     """Return all currently active leases visible to the current caller."""
     if not get_leases_path().exists():
         return []
-    leases_map, key = _load_leases_store()
-    now = time.time()
-    if _prune_expired(leases_map, now):
-        _save_leases_store(leases_map, key)
+    with file_lock("leases.lock"):
+        leases_map, key = _load_leases_store()
+        now = time.time()
+        if _prune_expired(leases_map, now):
+            _save_leases_store(leases_map, key)
     result = []
     for store_key in sorted(leases_map):
         raw_item = leases_map[store_key]
@@ -625,33 +735,36 @@ def peek_lease(entry_name: str, *, allow_session: bool = True) -> dict | None:
 def revoke_lease(entry_name: str | None = None, *, revoke_all: bool = False) -> int:
     """Revoke a specific lease (including session leases) or all active leases."""
     if revoke_all:
-        try:
-            leases_map, key = _load_leases_store()
-            _prune_expired(leases_map, time.time())
-            count = len(leases_map)
-        except KeychainAccessError:
-            raise
-        except PasskeyError:
-            key = _get_or_create_lease_hmac_key()
-            count = 0
-        _save_leases_store({}, key)
+        with file_lock("leases.lock"):
+            try:
+                leases_map, key = _load_leases_store()
+                _prune_expired(leases_map, time.time())
+                count = len(leases_map)
+            except KeychainAccessError:
+                raise
+            except PasskeyError:
+                key = _get_or_create_lease_hmac_key()
+                count = 0
+            _save_leases_store({}, key)
         log_operation("lease_revoke", details={"count": count})
         return count
-
-    leases_map, key = _load_leases_store()
-    now = time.time()
-    _prune_expired(leases_map, now)
 
     if not entry_name:
         raise PasskeyError("Specify an entry name or pass --all to revoke leases.")
 
-    matching_keys = [
-        k for k, v in leases_map.items() if k == entry_name or v.get("entry") == entry_name
-    ]
+    with file_lock("leases.lock"):
+        leases_map, key = _load_leases_store()
+        now = time.time()
+        _prune_expired(leases_map, now)
+
+        matching_keys = [
+            k for k, v in leases_map.items() if k == entry_name or v.get("entry") == entry_name
+        ]
+        if matching_keys:
+            for k in matching_keys:
+                del leases_map[k]
+            _save_leases_store(leases_map, key)
     if matching_keys:
-        for k in matching_keys:
-            del leases_map[k]
-        _save_leases_store(leases_map, key)
         log_operation("lease_revoke", entry_name, details={"count": len(matching_keys)})
         return len(matching_keys)
 

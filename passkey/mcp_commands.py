@@ -742,6 +742,18 @@ def cmd_unwrap(
             return
 
     if restore_secrets:
+        if not dry_run:
+            from .interactive import is_untrusted_agent_caller
+
+            if is_untrusted_agent_caller():
+                log_operation("policy_denied", None, success=False)
+                raise PasskeyError(
+                    "Restoring secrets to plaintext MCP configs ('--restore-secrets') is "
+                    "forbidden for AI agents and headless '--no-input' sessions. Ask the user "
+                    "to run 'passkey unwrap --restore-secrets' directly in their terminal.",
+                    error_code="UNWRAP_SECRETS_FORBIDDEN",
+                    remediation_command="passkey unwrap --restore-secrets",
+                )
         print("WARNING: --restore-secrets writes secret values back into")
         print("plaintext config files. This reverses passkey's protection.")
         print()
@@ -772,15 +784,50 @@ def cmd_unwrap(
 
         secrets_by_name: dict[str, dict] = {}
         if restore_secrets:
+            from .keychain import verify_policy_store
+            from .leases import peek_all_leases
+
+            policies_map = verify_policy_store()
+            active_leases = peek_all_leases()
+            protected_unleased: list[str] = []
             for name in to_restore:
                 entry = get_entry(name)
                 if entry:
+                    eff_pol = policies_map.get(entry.name, entry.policy)
+                    if eff_pol in ("session", "prompt") and not dry_run:
+                        lease_rec = active_leases.get(entry.name)
+                        has_valid_lease = lease_rec is not None and (
+                            eff_pol != "prompt" or lease_rec.get("lease_kind") != "session"
+                        )
+                        if not has_valid_lease:
+                            protected_unleased.append(entry.name)
                     secrets_by_name[name] = dict(entry.fields)
                 else:
                     print(
                         f"  Warning: no passkey entry '{name}' found; "
                         "secrets cannot be restored for it.",
                         file=sys.stderr,
+                    )
+            if protected_unleased and not dry_run:
+                from .auth import authenticate
+
+                label = (
+                    f"entry '{protected_unleased[0]}'"
+                    if len(protected_unleased) == 1
+                    else f"{len(protected_unleased)} protected entries"
+                )
+                if not authenticate(
+                    f"Passkey: restore plaintext secrets into MCP config for {label}"
+                ):
+                    log_operation(
+                        "policy_denied",
+                        protected_unleased[0] if len(protected_unleased) == 1 else None,
+                        success=False,
+                    )
+                    raise PasskeyError(
+                        f"Authentication required to restore plaintext secrets for {label}. "
+                        "Authentication failed or was cancelled.",
+                        error_code="BIOMETRIC_DENIED",
                     )
 
         for name, server_config in to_restore.items():
@@ -830,8 +877,19 @@ def cmd_add(
     server: str,
     tool: str | None = None,
     fields: list[str] | None = None,
+    *,
+    policy: str | None = None,
 ) -> None:
     """Add or update credentials for an MCP server."""
+    explicit_policy: str | None = None
+    if policy is not None:
+        explicit_policy = policy.strip().lower()
+        if explicit_policy not in VALID_POLICIES:
+            raise PasskeyError(
+                f"Invalid policy '{policy}'. Expected one of: {', '.join(sorted(VALID_POLICIES))}",
+                error_code="INVALID_USAGE",
+            )
+
     adapter = _resolve_adapter(tool)
 
     # Load config to check if server exists
@@ -919,6 +977,17 @@ def cmd_add(
     # Save entry (preserve existing metadata per Landmine #3)
     try:
         if existing_entry:
+            final_policy = explicit_policy if explicit_policy is not None else existing_entry.policy
+            if explicit_policy is not None:
+                from .auth import authorize_policy_change
+
+                authorize_policy_change(
+                    existing_entry.policy,
+                    explicit_policy,
+                    target_label=f"entry '{server}'",
+                    entry_name=server,
+                    remediation_command=f"passkey policy {server} {explicit_policy}",
+                )
             entry = Entry(
                 name=server,
                 fields=final_fields,
@@ -926,11 +995,16 @@ def cmd_add(
                 created=existing_entry.created,
                 source=existing_entry.source or f"{adapter.name}-add",
                 last_rotated=existing_entry.last_rotated,
-                policy=existing_entry.policy,
+                policy=final_policy,
             )
             save_entry(entry, is_update=True)
         else:
-            entry = Entry(name=server, fields=final_fields, source=f"{adapter.name}-add")
+            entry = Entry(
+                name=server,
+                fields=final_fields,
+                source=f"{adapter.name}-add",
+                policy=explicit_policy or "allow",
+            )
             save_entry(entry)
         print(f"Saved {len(new_fields)} new field(s) to passkey entry '{server}'")
     except PasskeyError as e:

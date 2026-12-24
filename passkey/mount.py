@@ -14,7 +14,7 @@ from pathlib import Path
 from .audit import log_operation
 from .commands import fields_as_env
 from .interactive import InteractiveRequiredError, can_prompt_interactively
-from .keychain import PasskeyError, _get_entry
+from .keychain import PasskeyError, _get_entry, get_entry_meta
 from .mcp_config import is_file_exposed_in_git
 from .models import Entry
 
@@ -109,11 +109,11 @@ def mount_env_fifo(
             f"and is not gitignored. Add '{fifo_path.name}' to .gitignore first."
         )
 
-    # Validate upfront that at least one entry exists
+    # Validate upfront via metadata index (zero secret Keychain reads before reader connects)
     initial_found = False
     for name in entries:
-        ent = _get_entry(name, log_read=False)
-        if ent is not None:
+        meta = get_entry_meta(name, hydrate=False)
+        if meta is not None:
             initial_found = True
     if not initial_found:
         raise PasskeyError("No matching entries found in keychain for mount.")

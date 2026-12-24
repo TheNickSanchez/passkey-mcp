@@ -19,7 +19,9 @@ from .audit import log_operation
 from .bundle import (
     FORMAT_VERSION,
     KEY_LEN,
+    LEGACY_FORMAT_VERSION,
     MAGIC,
+    MAX_BUNDLE_BYTES,
     MIN_PASSPHRASE_LEN,
     NONCE_LEN,
     SALT_LEN,
@@ -564,9 +566,10 @@ def _export_filtered_bundle(
 
     salt = os.urandom(SALT_LEN)
     nonce = os.urandom(NONCE_LEN)
-    key = _derive_key(passphrase, salt)
-    ciphertext = AESGCM(key).encrypt(nonce, payload, None)
     header = MAGIC + struct.pack(">I", FORMAT_VERSION)
+    aad = header + salt + nonce
+    key = _derive_key(passphrase, salt)
+    ciphertext = AESGCM(key).encrypt(nonce, payload, aad)
 
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -595,7 +598,7 @@ def _decrypt_pk01_entries(
     if data[:4] != MAGIC:
         raise PasskeyError("Invalid bundle file: not a passkey bundle")
     version = struct.unpack(">I", data[4:8])[0]
-    if version != FORMAT_VERSION:
+    if version not in (LEGACY_FORMAT_VERSION, FORMAT_VERSION):
         raise PasskeyError(f"Unsupported bundle version: {version}")
 
     offset = 8
@@ -604,15 +607,16 @@ def _decrypt_pk01_entries(
     nonce = data[offset : offset + NONCE_LEN]
     offset += NONCE_LEN
     ciphertext = data[offset:]
+    aad = data[:offset] if version == FORMAT_VERSION else None
 
     key = _derive_key(norm_phrase, salt)
     try:
-        plaintext = AESGCM(key).decrypt(nonce, ciphertext, None)
+        plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
     except Exception:
         if norm_phrase != raw_phrase:
             try:
                 alt_key = _derive_key(raw_phrase, salt)
-                plaintext = AESGCM(alt_key).decrypt(nonce, ciphertext, None)
+                plaintext = AESGCM(alt_key).decrypt(nonce, ciphertext, aad)
             except Exception:
                 raise PasskeyError(
                     "Import failed: Decryption failed: wrong passphrase or corrupted bundle"
@@ -899,6 +903,10 @@ def cmd_upload(
         raise PasskeyError(f"File not found: {path}")
 
     check_file_permissions(path)
+    if path.stat().st_size > MAX_BUNDLE_BYTES:
+        raise PasskeyError(
+            f"Bundle file exceeds maximum supported size ({MAX_BUNDLE_BYTES // (1024 * 1024)} MiB)"
+        )
     data = path.read_bytes()
 
     if data.lstrip().startswith(b"pk1:"):

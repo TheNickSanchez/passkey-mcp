@@ -16,7 +16,7 @@ from pathlib import Path
 import keyring
 from keyring.errors import KeyringError
 
-from .dirs import ensure_data_dir, get_data_dir
+from .dirs import ensure_data_dir, file_lock, get_data_dir
 
 # When the log exceeds this size, the oldest half of the lines is dropped.
 MAX_LOG_BYTES = 1_000_000  # ~1 MB
@@ -446,37 +446,38 @@ def log_operation(
     """Log an HMAC-chained operation with caller attribution to the audit log."""
     log_path = get_log_path()
     try:
-        hmac_key = _get_or_create_hmac_key()
-        _rotate_if_needed(log_path, hmac_key)
-        prev_hmac = _read_last_hmac(log_path)
+        with file_lock("audit.lock"):
+            hmac_key = _get_or_create_hmac_key()
+            _rotate_if_needed(log_path, hmac_key)
+            prev_hmac = _read_last_hmac(log_path)
 
-        effective_argv0 = (
-            Path(argv0).name
-            if argv0
-            else (Path(sys.argv[0]).name if sys.argv and sys.argv[0] else "passkey")
-        )
+            effective_argv0 = (
+                Path(argv0).name
+                if argv0
+                else (Path(sys.argv[0]).name if sys.argv and sys.argv[0] else "passkey")
+            )
 
-        record: dict[str, object] = {
-            "timestamp": datetime.now().isoformat(),
-            "operation": operation,
-            "success": success,
-            "actor": detect_actor(),
-            "argv0": effective_argv0,
-        }
+            record: dict[str, object] = {
+                "timestamp": datetime.now().isoformat(),
+                "operation": operation,
+                "success": success,
+                "actor": detect_actor(),
+                "argv0": effective_argv0,
+            }
 
-        if entry_name:
-            record["entry"] = entry_name
+            if entry_name:
+                record["entry"] = entry_name
 
-        if details:
-            record["details"] = details
+            if details:
+                record["details"] = details
 
-        record["prev_hmac"] = prev_hmac
-        record["hmac"] = _compute_hmac(hmac_key, record)
+            record["prev_hmac"] = prev_hmac
+            record["hmac"] = _compute_hmac(hmac_key, record)
 
-        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
-        _ensure_secure_permissions(log_path)
+            fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+            _ensure_secure_permissions(log_path)
     except Exception:
         print(f"WARNING: audit log write failed ({log_path})", file=sys.stderr)
 

@@ -25,7 +25,14 @@ from .keychain import (
 from .keychain import (
     get_entry as get_entry,
 )
-from .models import ENTRY_NAME_PATTERN, RESERVED_NAMES, VALID_POLICIES, Entry, EntryMeta
+from .models import (
+    ENTRY_NAME_PATTERN,
+    RESERVED_NAMES,
+    VALID_POLICIES,
+    Entry,
+    EntryMeta,
+    is_valid_field_name,
+)
 
 _CANCEL = object()
 _COPY_ALL = object()
@@ -239,6 +246,12 @@ def _entry_edit_loop(
             if not field_name:
                 print("  Field name cannot be empty.")
                 continue
+            if not is_valid_field_name(field_name):
+                print(
+                    f"  Invalid field name '{field_name}'. "
+                    "Use letters, digits, underscores, dots, or hyphens only."
+                )
+                continue
             value = (
                 inline_val
                 if inline_val is not None
@@ -251,6 +264,12 @@ def _entry_edit_loop(
             raw_field = questionary.text("Field name:", style=PASSKEY_STYLE).ask()
             if raw_field and raw_field.strip():
                 field_name = raw_field.strip()
+                if not is_valid_field_name(field_name):
+                    print(
+                        f"  Invalid field name '{field_name}'. "
+                        "Use letters, digits, underscores, dots, or hyphens only."
+                    )
+                    continue
                 value = generate_password()
                 fields[field_name] = value
                 print(f"  + {field_name}  {format_secret_preview(value)} (generated)")
@@ -296,6 +315,12 @@ def _entry_edit_loop(
                     f"New name for '{field_name}':", default=field_name, style=PASSKEY_STYLE
                 ).ask()
                 if new_field and new_field != field_name:
+                    if not is_valid_field_name(new_field):
+                        print(
+                            f"  Invalid field name '{new_field}'. "
+                            "Use letters, digits, underscores, dots, or hyphens only."
+                        )
+                        continue
                     fields[new_field] = fields.pop(field_name)
 
         elif action == "delete_field":
@@ -315,7 +340,10 @@ def _entry_edit_loop(
         elif action == "rename_entry":
             new_name = questionary.text("New entry name:", default=name, style=PASSKEY_STYLE).ask()
             if new_name and new_name != name:
-                name = new_name
+                try:
+                    name = _validate_entry_name(new_name)
+                except PasskeyError as e:
+                    print(f"  {e}")
 
         elif action == "save":
             if not fields:
@@ -654,8 +682,16 @@ def _posix_single_quote(value: str) -> str:
 
 
 def fields_as_env(fields: dict[str, str]) -> str:
-    """Format fields as KEY='value' lines. Every value is quoted."""
-    return "\n".join(f"{k}={_posix_single_quote(v)}" for k, v in fields.items())
+    """Format fields as KEY='value' lines. Every key is validated and every value is quoted."""
+    lines: list[str] = []
+    for k, v in fields.items():
+        if not is_valid_field_name(k):
+            raise PasskeyError(
+                f"Refusing unsafe field name {k!r} for shell environment formatting.",
+                error_code="INVALID_USAGE",
+            )
+        lines.append(f"{k}={_posix_single_quote(v)}")
+    return "\n".join(lines)
 
 
 def cmd_get_all(entry: Entry) -> None:
@@ -671,6 +707,25 @@ def cmd_get_all(entry: Entry) -> None:
 
 def cmd_delete(entry_name: str, *, yes: bool = False) -> None:
     """Delete an entry from Keychain."""
+    from .interactive import is_untrusted_agent_caller
+
+    if is_untrusted_agent_caller():
+        log_operation("policy_denied", entry_name, success=False)
+        raise PasskeyError(
+            f"Deleting keychain entries ('passkey delete {entry_name}') is forbidden for AI "
+            f"agents and headless '--no-input' sessions. Ask the user to run "
+            f"'passkey delete {entry_name}' directly in their terminal.",
+            error_code="DELETE_FORBIDDEN",
+            entry=entry_name,
+            remediation_command=f"passkey delete {entry_name}",
+        )
+
+    existing_ent = _get_entry(entry_name, log_read=False)
+    if existing_ent is not None and existing_ent.policy in ("session", "prompt"):
+        from .leases import authorize_entry_access
+
+        authorize_entry_access(existing_ent, operation=f"delete entry '{entry_name}'")
+
     if not yes:
         confirm = input(f"Delete entry '{entry_name}'? [y/N]: ").strip().lower()
         if confirm != "y":
@@ -691,6 +746,12 @@ def cmd_set_field(entry: Entry, field_name: str, value: str | None) -> None:
         raise PasskeyError("Entry not found")
     if not field_name:
         raise PasskeyError("Field name cannot be empty")
+    if not is_valid_field_name(field_name):
+        raise PasskeyError(
+            f"Invalid field name '{field_name}'. "
+            "Field names may only contain letters, digits, underscores, dots, and hyphens.",
+            error_code="INVALID_USAGE",
+        )
 
     if value is None:
         value = prompt_secret(f"  Value for {field_name}")
@@ -786,13 +847,31 @@ def _cmd_edit_noninteractive(entry: Entry) -> None:
     print(f"Saved '{entry.name}' with {len(fields)} field(s)")
 
 
-def cmd_clone(source: Entry, dest_name: str | None = None) -> None:
-    """Clone an entry, optionally under a new name, then open the edit menu."""
+def cmd_clone(
+    source: Entry,
+    dest_name: str | None = None,
+    *,
+    fields: list[str] | None = None,
+) -> None:
+    """Clone an entry (or selected fields), optionally under a new name, then open the edit menu."""
     import questionary
 
     from .interactive import PASSKEY_STYLE, is_interactive
 
     existing = list_entries()
+
+    if fields:
+        missing = [f for f in fields if f not in source.fields]
+        if missing:
+            raise PasskeyError(
+                f"Field(s) not found in '{source.name}': {', '.join(missing)}",
+                error_code="FIELD_NOT_FOUND",
+                entry=source.name,
+                missing_fields=missing,
+            )
+        cloned_fields = {f: source.fields[f] for f in fields}
+    else:
+        cloned_fields = source.fields.copy()
 
     if dest_name is None:
         if is_interactive():
@@ -813,7 +892,7 @@ def cmd_clone(source: Entry, dest_name: str | None = None) -> None:
     if not is_interactive():
         entry = Entry(
             name=dest_name,
-            fields=source.fields.copy(),
+            fields=cloned_fields,
             config=source.config.copy(),
             policy=source.policy,
         )
@@ -825,7 +904,7 @@ def cmd_clone(source: Entry, dest_name: str | None = None) -> None:
     print("Fields copied — edit before saving:\n")
 
     result = _entry_edit_loop(
-        dest_name, source.fields.copy(), source.config.copy(), allow_rename=True
+        dest_name, cloned_fields, source.config.copy(), allow_rename=True
     )
     if result is None:
         return
@@ -1232,6 +1311,18 @@ def cmd_policy_all(
 
 def cmd_export(file_path: str, entries: list[str] | None = None, no_secrets: bool = False) -> None:
     """Export entries to JSON file."""
+    if not no_secrets:
+        from .interactive import is_untrusted_agent_caller
+
+        if is_untrusted_agent_caller():
+            log_operation("policy_denied", None, success=False)
+            raise PasskeyError(
+                "Plaintext secret export is forbidden for AI agents and headless '--no-input' "
+                "sessions. Use 'passkey list --json' or 'passkey export <file> --no-secrets' instead.",
+                error_code="EXPORT_FORBIDDEN",
+                remediation_command="passkey list --json",
+            )
+
     if file_path == "-" and not no_secrets and not sys.stdin.isatty():
         raise PasskeyError(
             "Plaintext export to stdout requires an interactive terminal (TTY). "
@@ -1250,6 +1341,10 @@ def cmd_export(file_path: str, entries: list[str] | None = None, no_secrets: boo
                 raise PasskeyError("No matching entries found for export.")
         export_items = [m.to_export_dict() for m in all_metas]
     else:
+        from .keychain import verify_policy_store
+        from .leases import peek_all_leases
+
+        policies_map = verify_policy_store()
         all_entries = get_all_entries()
         if not all_entries:
             print("No entries to export")
@@ -1259,6 +1354,38 @@ def cmd_export(file_path: str, entries: list[str] | None = None, no_secrets: boo
             all_entries = [e for e in all_entries if e.name in entry_set]
             if not all_entries:
                 raise PasskeyError("No matching entries found for export.")
+
+        active_leases = peek_all_leases()
+        protected_unleased: list[str] = []
+        for ent in all_entries:
+            eff_pol = policies_map.get(ent.name, ent.policy)
+            if eff_pol in ("session", "prompt"):
+                lease_rec = active_leases.get(ent.name)
+                has_valid_lease = lease_rec is not None and (
+                    eff_pol != "prompt" or lease_rec.get("lease_kind") != "session"
+                )
+                if not has_valid_lease:
+                    protected_unleased.append(ent.name)
+        if protected_unleased:
+            from .auth import authenticate
+
+            label = (
+                f"entry '{protected_unleased[0]}'"
+                if len(protected_unleased) == 1
+                else f"{len(protected_unleased)} protected entries"
+            )
+            if not authenticate(f"Passkey: export plaintext secrets for {label}"):
+                log_operation(
+                    "policy_denied",
+                    protected_unleased[0] if len(protected_unleased) == 1 else None,
+                    success=False,
+                )
+                raise PasskeyError(
+                    f"Authentication required to export plaintext secrets for {label}. "
+                    "Authentication failed or was cancelled.",
+                    error_code="BIOMETRIC_DENIED",
+                )
+
         export_items = [e.to_export_dict(False) for e in all_entries]
 
     export_data = {
@@ -1403,6 +1530,17 @@ def cmd_audit(
         return 0
 
     if clear:
+        from .interactive import is_untrusted_agent_caller
+
+        if is_untrusted_agent_caller():
+            log_operation("policy_denied", None, success=False)
+            raise PasskeyError(
+                "Clearing the audit log ('passkey audit --clear') is forbidden for AI agents "
+                "and headless '--no-input' sessions. Ask the user to run 'passkey audit --clear' "
+                "directly in their terminal.",
+                error_code="AUDIT_CLEAR_FORBIDDEN",
+                remediation_command="passkey audit --clear",
+            )
         if not yes:
             confirm = input("Clear audit log? [y/N]: ").strip().lower()
             if confirm != "y":

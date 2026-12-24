@@ -14,7 +14,7 @@ import keyring
 from keyring.errors import KeyringError
 
 from .audit import detect_actor, log_operation
-from .dirs import ensure_data_dir, get_data_dir
+from .dirs import ensure_data_dir, file_lock, get_data_dir
 from .find import find_env_vars
 from .hooks import is_sensitive_secret_path
 from .interactive import can_prompt_interactively
@@ -471,19 +471,20 @@ def check_project_trust(manifest: dict) -> dict:
 
 def _record_project_trust(manifest: dict) -> dict:
     """Persist HMAC-signed trust record for manifest."""
-    projects_map, key = _load_trust_store(create_key=True)
-    assert key is not None
-    now_iso = datetime.now(tz=timezone.utc).isoformat()
-    root_key = manifest["project_root"]
-    record = {
-        "project_root": root_key,
-        "manifest_sha256": manifest["manifest_sha256"],
-        "manifests": list(manifest["manifests"]),
-        "trusted_at": now_iso,
-        "trusted_by": detect_actor().get("client", "terminal"),
-    }
-    projects_map[root_key] = record
-    _save_trust_store(projects_map, key)
+    with file_lock("trust.lock"):
+        projects_map, key = _load_trust_store(create_key=True)
+        assert key is not None
+        now_iso = datetime.now(tz=timezone.utc).isoformat()
+        root_key = manifest["project_root"]
+        record = {
+            "project_root": root_key,
+            "manifest_sha256": manifest["manifest_sha256"],
+            "manifests": list(manifest["manifests"]),
+            "trusted_at": now_iso,
+            "trusted_by": detect_actor().get("client", "terminal"),
+        }
+        projects_map[root_key] = record
+        _save_trust_store(projects_map, key)
     log_operation(
         "project_trust",
         details={"manifests": manifest["manifests"], "trust_status": "trusted"},

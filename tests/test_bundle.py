@@ -231,10 +231,12 @@ class TestImportInvalidNames:
         }).encode()
         salt = os.urandom(SALT_LEN)
         nonce = os.urandom(NONCE_LEN)
+        header = MAGIC + struct.pack(">I", FORMAT_VERSION)
+        aad = header + salt + nonce
         key = _derive_key(passphrase, salt)
-        ciphertext = AESGCM(key).encrypt(nonce, payload, None)
+        ciphertext = AESGCM(key).encrypt(nonce, payload, aad)
         path = tmp_path / "raw.enc"
-        path.write_bytes(MAGIC + struct.pack(">I", FORMAT_VERSION) + salt + nonce + ciphertext)
+        path.write_bytes(header + salt + nonce + ciphertext)
         return path
 
     def test_invalid_name_skipped_with_warning(self, tmp_path, capsys):

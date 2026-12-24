@@ -321,6 +321,16 @@ def run_with_secrets(
     authorize_fn: Callable[[Entry], None] | None = None,
 ) -> int:
     """Run command with secrets, --env-file mappings, and passkey:// references injected."""
+    if no_masking:
+        from .interactive import is_untrusted_agent_caller
+
+        if is_untrusted_agent_caller():
+            log_operation("policy_denied", entries[0] if len(entries) == 1 else None, success=False)
+            raise PasskeyError(
+                "'--no-masking' is forbidden for AI agents and headless '--no-input' sessions.",
+                error_code="NO_MASKING_FORBIDDEN",
+            )
+
     suppress_banner = quiet or is_agent_subprocess()
     if not suppress_banner:
         warning = (

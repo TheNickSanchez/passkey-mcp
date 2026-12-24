@@ -76,39 +76,52 @@ field names, sanitized audit metadata, and status only — **never secret
 values**.
 
 `passkey run` injects env vars into a child process, scrubs resolved secret
-values (`len >= 4`, raw UTF-8 and JSON-escaped) from child `stdout` and
-`stderr` with `<concealed by passkey>` unless `--no-masking` is passed, and
-is **never** gated by global `require-auth` so headless MCP servers with
-`allow` policy can start. See `cli/__init__.py` (`run` branch),
-`runner.py`, and `masking.py`. Global extra auth (`passkey config require-auth on`)
-applies to interactive CLI commands; per-entry policies
-(`passkey policy <entry> <allow|session|prompt>` and bulk
+values (`len >= 4` for raw UTF-8 and JSON-escaped; `len >= 8` for URL-encoded
+and Base64 forms) from child `stdout` and `stderr` with `<concealed by passkey>`
+unless `--no-masking` is passed (blocked with `NO_MASKING_FORBIDDEN` for AI
+agents and `--no-input` sessions), and is **never** gated by global
+`require-auth` so headless MCP servers with `allow` policy can start. See
+`cli/__init__.py` (`run` branch), `runner.py`, and `masking.py`. Global extra
+auth (`passkey config require-auth on`) applies to interactive CLI commands;
+per-entry policies (`passkey policy <entry> <allow|session|prompt>` and bulk
 `passkey policy --all <mode> [--exclude-mcp]`) gate entries at secret-release
 time (`session` mints a `10m` process-tree lease bound to
 `(session_pid, start_time)`; `prompt` requires out-of-band biometric/OS auth on
-every access unless an explicit `passkey access` / `passkey lease grant` pass is active). Explicit global access passes (`passkey access` / `passkey lease` grant and revoke, including `--all`) are likewise restricted to interactive human CLI sessions (`LEASE_MUTATION_FORBIDDEN` and `passkey hook check` block AI agents and `--no-input` callers while allowing read-only `list --json`). Newly created
-entries (`passkey new`, `passkey request` without `--policy`, and net-new
-`passkey upload` entries with default `"allow"` policy) inherit
-`default-policy` from `<data_dir>/settings.json` (`"session"` when macOS
-`LAContext` is available, `"allow"` on Windows or headless/Linux), while
-`passkey init` keeps wrapped background stdio MCP server entries on `"allow"`
-by default (unless `--policy` is explicitly passed) so IDE startup never spawns
-concurrent prompts. Policy tightening (`allow -> session`, `allow -> prompt`,
-`session -> prompt`) requires zero prompts, whereas any policy relaxation
-(`prompt -> session/allow`, `session -> allow`) across `passkey policy`,
-`passkey policy --all`, `passkey config default-policy`, `passkey request` /
-`passkey_request_secret`, `passkey init --force --policy`, and `passkey import
---mode overwrite` is hard-blocked (`POLICY_DOWNGRADE_FORBIDDEN`, logged as
+every access unless an explicit `passkey access` / `passkey lease grant` pass
+is active). Plaintext `passkey export`, encrypted `export --encrypt`,
+`passkey unwrap --restore-secrets`, `passkey delete`, `passkey audit --clear`,
+and explicit access pass mutations (`passkey access` / `passkey lease` grant
+and revoke, including `--all`) are restricted to interactive human CLI sessions
+and enforce OS authentication for protected entries (`EXPORT_FORBIDDEN`,
+`UNWRAP_SECRETS_FORBIDDEN`, `DELETE_FORBIDDEN`, `AUDIT_CLEAR_FORBIDDEN`, and
+`LEASE_MUTATION_FORBIDDEN` block AI agents and `--no-input` callers, inspecting
+both environment markers and the OS parent-PID chain while allowing read-only
+inspection). Newly created entries (`passkey new`, `passkey request` without
+`--policy`, and net-new `passkey upload` entries with default `"allow"` policy)
+inherit `default-policy` from `<data_dir>/settings.json` (`"session"` when
+macOS `LAContext` is available, `"allow"` on Windows or headless/Linux), while
+`passkey init` and `passkey mcp add` keep wrapped background stdio MCP server
+entries on `"allow"` by default (unless `--policy` is explicitly passed) so IDE
+startup never spawns concurrent prompts. Policy tightening (`allow -> session`,
+`allow -> prompt`, `session -> prompt`) requires zero prompts, whereas any
+policy relaxation (`prompt -> session/allow`, `session -> allow`) or
+security-weakening `passkey config` change (`require-auth off`,
+`mcp-write-tools on`, `mcp-browser-broker on`, or raising
+`agent-session-lease-ttl`) across `passkey policy`, `passkey policy --all`,
+`passkey config`, `passkey request` / `passkey_request_secret`, `passkey init
+--force --policy`, `passkey mcp add --policy`, and `passkey import --mode
+overwrite` is hard-blocked (`POLICY_DOWNGRADE_FORBIDDEN`, logged as
 `policy_denied`) for AI agent harnesses, `--no-input` sessions, and MCP tool
 calls (ignoring `PASSKEY_ALLOW_INTERACTIVE=1`), and unconditionally requires
-1-tap OS authentication (`LAContext` Touch ID on macOS; `pkexec`/`sudo` on
+1-tap OS authentication (`LAContext` Touch ID on macOS; `pkexec`/`sudo -k` on
 Linux) for human CLI sessions.
 
 Windows extra-auth is a documented no-op (`auth.py`
 `_authenticate_windows` returns True). Protection is Credential Manager
-ACLs alone. Linux extra-auth is `pkexec` with a getpass+sudo fallback.
+ACLs alone. Linux extra-auth is `pkexec` with a getpass+`sudo -k -S` fallback.
 macOS auth uses `LocalAuthentication.framework` (`LAContext` Touch ID /
-Apple Watch / passcode) with a `sudo -v` fallback.
+Apple Watch / passcode) with a `sudo -k -v` fallback (invalidating cached sudo
+timestamps; no environment-variable kill-switch).
 
 Primary protection is the OS keychain ACL via `keyring` (note: for editable
 source/venv installs on macOS, Keychain ACLs bind to the underlying `python3`
@@ -119,11 +132,28 @@ by comparison; Linux also needs a running, unlocked keyring daemon.
 The entry index `entries.json` (key names and non-sensitive metadata only),
 HMAC-chained `audit.log`, HMAC-signed `leases.json`, HMAC-signed
 `trusted_projects.json`, and HMAC-signed `policies.json` (data dir) store
-metadata only, written atomically at `0o600`. Secret payloads, config values,
-and all four 256-bit HMAC signing keys (`__audit_hmac_key__`,
-`__lease_hmac_key__`, `__trust_hmac_key__`, and `__policy_hmac_key__`, which
-also anchors the SHA-256 digest and entry count of `policies.json` against
-edit, rollback, and deletion attacks) live in the OS keychain, not on disk.
+metadata only, written atomically at `0o600` under cross-platform advisory
+locks (`fcntl.flock` / `msvcrt.locking`). Secret payloads, config values, and
+all four 256-bit HMAC signing keys (`__audit_hmac_key__`,
+`__lease_hmac_key__` — which anchors the SHA-256 digest and count of
+`leases.json` under `pk_lease_v1` against `--max-uses` and post-revoke replay
+attacks — `__trust_hmac_key__`, and `__policy_hmac_key__`, which anchors the
+SHA-256 digest and entry count of `policies.json` against edit, rollback, and
+deletion attacks) live in the OS keychain, not on disk. `passkey exec` and
+directory-scoped `passkey plugin run` bindings both verify `.passkey.toml` /
+`.env.passkey` against `trusted_projects.json` and reject symlinked manifests.
+`PK01` v2 encrypted bundles authenticate `header + salt + nonce` as AAD (while
+retaining v1 decryption compatibility). `passkey browser-fill` /
+`passkey_cdp_autofill` verifies the active tab origin via `Page.getFrameTree`
+both before and immediately after OS auth, caps WebSocket frames at 4 MiB,
+rejects CRLF characters in CDP paths, and sets host-only cookies via `url`.
+File-reading MCP tools (`passkey_find`, `passkey_preflight_run`,
+`passkey_validate_references`) block sensitive paths (`.env*`, `~/.ssh/`,
+`~/.aws/`, `~/.gnupg/`, `~/.kube/`, `~/.docker/`, credential files, private key
+extensions, and `<data_dir>`) and never echo raw file text in parse errors.
+`passkey hook check` unwraps common launchers (`python -m passkey`,
+`uv run passkey`, `sh`/`bash -c`), blocks sensitive file paths and mutating /
+secret-exfiltrating subcommands, and fails closed on malformed JSON.
 
 `passkey_wrap_server` rewrites local MCP configs (`.json` / `.jsonc`, user
 paths; it skips system prefixes including `/etc/`, `/private/etc/`, and

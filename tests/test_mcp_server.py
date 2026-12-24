@@ -250,14 +250,14 @@ class TestPasskeyStatus:
 class TestPasskeyWrapServer:
     """Tests for passkey_wrap_server tool."""
 
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_handles_missing_entry(self, mock_get):
         mock_get.return_value = None
         result = passkey_wrap_server("nonexistent")
         assert result["success"] is False
         assert "not found" in result["message"]
 
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_handles_keychain_error(self, mock_get):
         from passkey.keychain import PasskeyError
         mock_get.side_effect = PasskeyError("Access denied")
@@ -265,7 +265,7 @@ class TestPasskeyWrapServer:
         assert result["success"] is False
         assert "keychain" in result["message"].lower()
 
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_handles_no_config_paths(self, mock_get):
         mock_get.return_value = Entry(name="test", fields={"TOKEN": "value"})
         with patch('passkey.mcp_server.ADAPTERS', {}):
@@ -279,7 +279,7 @@ class TestPasskeyWrapServer:
     @patch('passkey.mcp_server.get_mcp_servers')
     @patch('passkey.mcp_server.find_adapter_for_path')
     @patch('passkey.mcp_server.load_config')
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_skips_already_wrapped(self, mock_get_entry, mock_load, mock_find_adapter,
                                     mock_get_servers, mock_wrapped, mock_rewrite, mock_save, tmp_path):
         config_path = tmp_path / "test.json"
@@ -302,7 +302,7 @@ class TestPasskeyWrapServer:
     @patch('passkey.mcp_server.get_mcp_servers')
     @patch('passkey.mcp_server.find_adapter_for_path')
     @patch('passkey.mcp_server.load_config')
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_updates_config_successfully(self, mock_get_entry, mock_load, mock_find_adapter,
                                           mock_get_servers, mock_wrapped, mock_rewrite, mock_save, tmp_path):
         config_path = tmp_path / "test.json"
@@ -326,7 +326,7 @@ class TestPasskeyWrapServer:
     @patch('passkey.mcp_server.get_mcp_servers')
     @patch('passkey.mcp_server.find_adapter_for_path')
     @patch('passkey.mcp_server.load_config')
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_auto_detects_all_config_paths(self, mock_get_entry, mock_load, mock_find_adapter,
                                             mock_get_servers, mock_wrapped, mock_rewrite,
                                             mock_save, tmp_path):
@@ -368,7 +368,7 @@ class TestPasskeyWrapServer:
     @patch('passkey.mcp_server.get_mcp_servers')
     @patch('passkey.mcp_server.find_adapter_for_path')
     @patch('passkey.mcp_server.load_config')
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_handles_unknown_adapter_path(self, mock_get_entry, mock_load, mock_find_adapter,
                                            mock_get_servers, mock_wrapped, mock_rewrite,
                                            mock_save, tmp_path):
@@ -383,7 +383,7 @@ class TestPasskeyWrapServer:
         assert result["configs_skipped"][0]["reason"] == "unknown config format"
 
     @patch('passkey.mcp_server.find_adapter_for_path')
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_server_not_found_in_config(self, mock_get, mock_find, tmp_path):
         config_path = tmp_path / "config.json"
         config_path.write_text('{"mcpServers": {"other-server": {"command": "node"}}}')
@@ -396,7 +396,7 @@ class TestPasskeyWrapServer:
 
     @patch('passkey.mcp_server.save_config')
     @patch('passkey.mcp_server.find_adapter_for_path')
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_save_error_returns_error(self, mock_get, mock_find, mock_save, tmp_path):
         config_path = tmp_path / "config.json"
         config_path.write_text('{"mcpServers": {"myserver": {"command": "node"}}}')
@@ -409,7 +409,7 @@ class TestPasskeyWrapServer:
         assert len(result["errors"]) >= 1
         assert "denied" in result["errors"][0]
 
-    @patch('passkey.mcp_server.get_entry')
+    @patch('passkey.mcp_server.get_entry_meta')
     def test_config_file_not_found(self, mock_get, tmp_path):
         config_path = tmp_path / "nonexistent.json"
 

@@ -54,12 +54,19 @@ def isolated_data_dir(tmp_path, monkeypatch):
     data_dir = tmp_path / "passkey-data"
     monkeypatch.setenv("PASSKEY_DATA_DIR", str(data_dir))
     monkeypatch.delenv("PASSKEY_AUDIT_LOG", raising=False)
-    monkeypatch.setenv("PASSKEY_DISABLE_LACONTEXT", "1")
     for env_var in _HEADLESS_AGENT_ENV_VARS:
         monkeypatch.delenv(env_var, raising=False)
     monkeypatch.delenv("PASSKEY_ALLOW_INTERACTIVE", raising=False)
     monkeypatch.delenv("PASSKEY_OUTPUT", raising=False)
     set_no_input(False)
+    # Keep hermetic defaults without relying on a production env-var kill-switch
+    monkeypatch.setattr("passkey.auth._evaluate_lacontext", lambda *a, **kw: None)
+    monkeypatch.setattr("passkey.settings.is_lacontext_available", lambda: False)
+    # Isolate PPID-chain agent detection from the outer test runner (e.g., pytest launched by an AI agent)
+    from passkey.interactive import _is_agent_ancestor_process as _real_ppid_check
+
+    monkeypatch.setattr("passkey.interactive._real_is_agent_ancestor_process", _real_ppid_check, raising=False)
+    monkeypatch.setattr("passkey.interactive._is_agent_ancestor_process", lambda: False)
     # Never migrate real legacy data into the test dir
     monkeypatch.setattr("passkey.dirs.get_legacy_data_dir", lambda: tmp_path / "no-legacy")
     yield data_dir

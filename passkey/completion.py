@@ -146,7 +146,11 @@ _passkey_completions() {
             ;;
         clone)
             entries=$(passkey list --names-only 2>/dev/null)
-            COMPREPLY=( $(compgen -W "$entries" -- "$cur") )
+            COMPREPLY=( $(compgen -W "$entries --fields --no-input" -- "$cur") )
+            return 0
+            ;;
+        add)
+            COMPREPLY=( $(compgen -W "--tool --fields --policy --no-input" -- "$cur") )
             return 0
             ;;
         share)
@@ -291,8 +295,14 @@ _passkey() {
                 _describe 'option' opts
                 ;;
             clone)
+                local opts=(--fields --no-input)
                 entries=(${(f)"$(passkey list --names-only 2>/dev/null)"})
                 _describe 'entry' entries
+                _describe 'option' opts
+                ;;
+            add)
+                local opts=(--tool --fields --policy --no-input)
+                _describe 'option' opts
                 ;;
             share)
                 local opts=(--fields -f --output -o --shared-by --no-passphrase --prompt-passphrase --no-copy --no-input)
@@ -403,6 +413,8 @@ complete -c passkey -n '__fish_seen_subcommand_from policy' -l exclude-mcp -d 'S
 complete -c passkey -n '__fish_seen_subcommand_from config' -a 'require-auth mcp-write-tools mcp-browser-broker agent-session-lease-ttl default-policy' -d 'Setting'
 complete -c passkey -n '__fish_seen_subcommand_from project' -a 'init status trust' -d 'Project subcommand'
 complete -c passkey -n '__fish_seen_subcommand_from clone' -a '(__passkey_entries)' -d 'Source entry'
+complete -c passkey -n '__fish_seen_subcommand_from clone' -l fields -d 'Specific fields to clone'
+complete -c passkey -n '__fish_seen_subcommand_from init request add' -l policy -a 'allow session prompt' -d 'Access policy'
 complete -c passkey -n '__fish_seen_subcommand_from run mount' -a '(__passkey_entries)' -d 'Entry'
 
 # Common agent & scripting flags
@@ -412,7 +424,6 @@ complete -c passkey -n '__fish_seen_subcommand_from request' -l reason -d 'Error
 complete -c passkey -n '__fish_seen_subcommand_from run exec init unwrap import' -l dry-run -d 'Validate or preview without side effects'
 complete -c passkey -n '__fish_seen_subcommand_from run' -l strict -d 'Fail if any requested entry is missing'
 complete -c passkey -n '__fish_seen_subcommand_from delete init audit policy' -s y -l yes -d 'Skip interactive confirmation'
-complete -c passkey -n '__fish_seen_subcommand_from init request' -l policy -a 'allow session prompt' -d 'Access policy'
 complete -c passkey -n '__fish_seen_subcommand_from rotate' -l touch-only -d 'Update last_rotated without prompting'
 complete -c passkey -n '__fish_seen_subcommand_from mount' -l timeout -d 'Max seconds to wait for FIFO reader'
 complete -c passkey -n '__fish_seen_subcommand_from inject mount' -l force-git-exposed -d 'Allow non-gitignored path'
