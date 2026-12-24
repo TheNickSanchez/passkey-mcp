@@ -345,6 +345,12 @@ def _configure_add_parser(p: argparse.ArgumentParser) -> argparse.ArgumentParser
     p.add_argument("server", help="Server name")
     p.add_argument("--tool", help="Tool name")
     p.add_argument("--fields", nargs="+", help="Field names to add (prompts for values)")
+    p.add_argument(
+        "--policy",
+        choices=["allow", "session", "prompt"],
+        default=None,
+        help="Access policy for the server entry (default: 'allow' for headless MCP startup)",
+    )
     return p
 
 

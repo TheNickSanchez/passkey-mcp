@@ -17,6 +17,7 @@ from .models import Entry
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MAX_WS_MESSAGE_BYTES = 4 * 1024 * 1024  # 4 MiB cap on incoming CDP WS frames/messages
 
 _FOCUS_USERNAME_JS = """
 (() => {
@@ -25,8 +26,7 @@ _FOCUS_USERNAME_JS = """
     'input[type="email"]',
     'input[name*="user" i]',
     'input[name*="email" i]',
-    'input[name*="login" i]',
-    'input[type="text"]'
+    'input[name*="login" i]'
   ];
   for (const sel of selectors) {
     const el = document.querySelector(sel);
@@ -34,6 +34,17 @@ _FOCUS_USERNAME_JS = """
       el.focus();
       el.value = '';
       el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
+  }
+  const pw = document.querySelector('input[type="password"]');
+  const scope = (pw && pw.form) ? pw.form : null;
+  if (scope) {
+    const textEl = scope.querySelector('input[type="text"]');
+    if (textEl && !textEl.disabled && !textEl.readOnly) {
+      textEl.focus();
+      textEl.value = '';
+      textEl.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     }
   }
@@ -151,6 +162,8 @@ def _resolve_loopback_ws_url(cdp_url: str) -> tuple[str, int, str]:
     path = parsed.path or ""
     if parsed.query:
         path = f"{path}?{parsed.query}"
+    if any(ch in path for ch in ("\r", "\n", " ", "\t", "\x00")):
+        raise PasskeyError(f"Invalid characters in CDP WebSocket path: '{cdp_url}'")
 
     # If user gave root port URL (ws://127.0.0.1:9222), discover active page target via /json
     if not path or path == "/":
@@ -259,6 +272,7 @@ class _CDPWebSocketClient:
 
     def _recv_message(self) -> str:
         fragments: list[bytes] = []
+        total_len = 0
         while True:
             b0, b1 = self._read_exact(2)
             fin = bool(b0 & 0x80)
@@ -269,6 +283,10 @@ class _CDPWebSocketClient:
                 length = struct.unpack("!H", self._read_exact(2))[0]
             elif length == 127:
                 length = struct.unpack("!Q", self._read_exact(8))[0]
+            if length > _MAX_WS_MESSAGE_BYTES or (total_len + length) > _MAX_WS_MESSAGE_BYTES:
+                raise PasskeyError(
+                    f"CDP WebSocket message exceeded {_MAX_WS_MESSAGE_BYTES} byte safety limit"
+                )
             mask_key = self._read_exact(4) if masked else b""
             data = self._read_exact(length)
             if masked:
@@ -283,6 +301,7 @@ class _CDPWebSocketClient:
                 continue
 
             fragments.append(data)
+            total_len += len(data)
             if fin:
                 return b"".join(fragments).decode("utf-8")
 
@@ -309,6 +328,27 @@ class _CDPWebSocketClient:
             self._sock.close()
 
 
+def _read_active_tab_origin(client: _CDPWebSocketClient) -> str:
+    """Read the browser tab origin, preferring browser-level Page.getFrameTree over page JS."""
+    try:
+        tree_res = client.call("Page.getFrameTree", {})
+        frame_url = tree_res.get("frameTree", {}).get("frame", {}).get("url")
+        if isinstance(frame_url, str) and frame_url.strip():
+            parsed = urlparse(frame_url.strip())
+            if parsed.scheme and parsed.hostname:
+                port_part = f":{parsed.port}" if parsed.port else ""
+                return f"{parsed.scheme}://{parsed.hostname}{port_part}"
+            return frame_url.strip()
+    except PasskeyError:
+        pass
+
+    eval_res = client.call(
+        "Runtime.evaluate",
+        {"expression": "window.location.origin", "returnByValue": True},
+    )
+    return str(eval_res.get("result", {}).get("value", "") or "")
+
+
 def cdp_autofill(
     entry_name: str,
     cdp_url: str,
@@ -332,11 +372,7 @@ def cdp_autofill(
 
     client = _CDPWebSocketClient(ws_host, ws_port, ws_path)
     try:
-        eval_res = client.call(
-            "Runtime.evaluate",
-            {"expression": "window.location.origin", "returnByValue": True},
-        )
-        actual_origin = str(eval_res.get("result", {}).get("value", "") or "")
+        actual_origin = _read_active_tab_origin(client)
         try:
             verify_exact_origin_match(expected_origin, actual_origin)
         except PasskeyError:
@@ -352,6 +388,20 @@ def cdp_autofill(
             lambda ent: authorize_entry_access(ent, operation=f"browser autofill for {actual_origin}")
         )
         auth_cb(entry)
+
+        # Re-verify origin immediately after OS auth to defeat navigation TOCTOU during Touch ID wait
+        post_auth_origin = _read_active_tab_origin(client)
+        try:
+            verify_exact_origin_match(expected_origin, post_auth_origin)
+        except PasskeyError:
+            log_operation(
+                "browser_fill",
+                entry.name,
+                details={"origin": post_auth_origin},
+                success=False,
+            )
+            raise
+        actual_origin = post_auth_origin
 
         fields_injected: list[str] = []
 
@@ -382,7 +432,7 @@ def cdp_autofill(
             client.call("Input.insertText", {"text": password_val})
             fields_injected.append("PASSWORD")
 
-        # 3. Optional SESSION_COOKIE
+        # 3. Optional SESSION_COOKIE (host-only via url=expected_origin, never wildcard domain)
         cookie_val = entry.fields.get("SESSION_COOKIE")
         if cookie_val:
             cookie_name = entry.config.get("COOKIE_NAME", "session")
@@ -392,7 +442,7 @@ def cdp_autofill(
                 {
                     "name": cookie_name,
                     "value": cookie_val,
-                    "domain": exp_host,
+                    "url": expected_origin,
                     "path": "/",
                     "secure": exp_scheme == "https",
                     "httpOnly": True,

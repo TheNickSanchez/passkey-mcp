@@ -235,6 +235,52 @@ def _deep_checks(checks: list[dict], issues: list[str], recommendations: list[st
                 "to re-authenticate and rebuild policies.json"
             )
 
+    # Lease store HMAC & Keychain anchor integrity (when present)
+    from .leases import _load_leases_store, get_leases_path
+
+    if get_leases_path().exists():
+        try:
+            verified_leases, _ = _load_leases_store()
+            checks.append({
+                "name": "lease_integrity",
+                "status": "pass",
+                "message": (
+                    f"Lease store HMAC & Keychain anchor valid "
+                    f"({len(verified_leases)} lease record(s) verified)"
+                ),
+            })
+        except PasskeyError as e:
+            checks.append({
+                "name": "lease_integrity",
+                "status": "fail",
+                "message": f"Lease store integrity check failed: {e}",
+            })
+            issues.append(f"Lease store tampering or rollback detected: {e}")
+            recommendations.append("Run 'passkey lease revoke --all' to reset active leases")
+
+    # Trusted projects store HMAC integrity (when present)
+    from .project import _load_trust_store, get_trusted_projects_path
+
+    if get_trusted_projects_path().exists():
+        try:
+            verified_projects, _ = _load_trust_store(create_key=False)
+            checks.append({
+                "name": "trust_integrity",
+                "status": "pass",
+                "message": (
+                    f"Trusted projects store HMAC valid "
+                    f"({len(verified_projects)} project(s) verified)"
+                ),
+            })
+        except PasskeyError as e:
+            checks.append({
+                "name": "trust_integrity",
+                "status": "fail",
+                "message": f"Trusted projects integrity check failed: {e}",
+            })
+            issues.append(f"Trusted projects store tampering detected: {e}")
+            recommendations.append("Re-approve trusted repos via 'passkey project trust'")
+
     # Audit log HMAC chain integrity
     from .audit import verify_audit_log
 

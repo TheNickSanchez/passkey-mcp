@@ -8,6 +8,28 @@
 
 ## [Unreleased]
 
+## 0.11.1 (2026-12-24)
+
+### Security
+
+- **Export, unwrap, delete, audit-clear & config security hardening**: plaintext `passkey export`, encrypted `export --encrypt`, `passkey unwrap --restore-secrets`, `passkey delete`, `passkey audit --clear`, and security-weakening `passkey config` mutations (`require-auth off`, `mcp-write-tools on`, `mcp-browser-broker on`, increasing `agent-session-lease-ttl`) now block AI agent harnesses and `--no-input` callers (`EXPORT_FORBIDDEN`, `UNWRAP_SECRETS_FORBIDDEN`, `DELETE_FORBIDDEN`, `AUDIT_CLEAR_FORBIDDEN`, `POLICY_DOWNGRADE_FORBIDDEN`), enforce interactive TTY boundaries where applicable, and require OS biometric step-up authentication (`BIOMETRIC_DENIED` on cancel) for protected entries or relaxed settings.
+- **MCP file-read exfiltration guard (`passkey_find`, `passkey_preflight_run`, `passkey_validate_references`)**: expanded `is_sensitive_secret_path()` to block `.env*`, `~/.ssh/`, `~/.aws/`, `~/.gnupg/`, `~/.kube/`, `~/.docker/`, credential files (`.npmrc`, `.netrc`, `.pypirc`, `credentials`), private key suffixes (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.kdbx`), and `<data_dir>` across all file-reading MCP tools, stripped raw line content from `parse_dotenv_file` parse errors, and switched `passkey_wrap_server` to `get_entry_meta()`.
+- **Removed `PASSKEY_DISABLE_LACONTEXT`, enforced `sudo -k`, and added PPID-chain agent detection**: removed the production env-var Touch ID kill-switch from `passkey/auth.py`, switched macOS/sudo fallbacks to `sudo -k -v` / `sudo -k -S true`, and augmented `is_untrusted_agent_caller()` with OS parent-PID ancestor inspection (`_is_agent_ancestor_process()`) so env-stripped agent subprocesses cannot bypass guardrails while keeping interactive human IDE terminals working.
+- **Plugin `.passkey.toml` HMAC trust enforcement (`passkey/plugins.py`)**: `passkey plugin run` now verifies directory-scoped `.passkey.toml` `[plugins]` bindings against HMAC-signed `trusted_projects.json` via `ensure_project_trusted()` and rejects symlinked manifests.
+- **Keychain-anchored `leases.json` (`pk_lease_v1`) & cross-platform advisory locking**: anchored `leases.json` SHA-256 digest and count inside `__lease_hmac_key__` (with seamless upgrade from legacy 64-hex keys) to block `--max-uses` and post-revoke replay attacks, serialized `leases.json`, `audit.log`, and `trusted_projects.json` under cross-platform `file_lock()` (`fcntl.flock` / `msvcrt.locking`), and added `lease_integrity` and `trust_integrity` verification to `passkey doctor --deep`.
+- **Hardened `passkey hook check` (`passkey/hooks.py`)**: unwrapped common launchers (`python -m passkey`, `uv run passkey`, `sh`/`bash`/`zsh -c`, `exec`/`time`/`nice`/`xargs`), added blocks for `unwrap --restore-secrets`, `--no-masking`, `mount`, `audit --clear`, `delete --yes`, security `config` mutations, and shell redirection/script reads of sensitive files, and switched malformed non-empty JSON payloads to fail closed (exit code `2`).
+- **CDP browser broker hardening (`passkey/browser_broker.py`)**: added post-Touch-ID origin re-verification (closing navigation TOCTOU), preferred browser-level `Page.getFrameTree` origin inspection, rejected CRLF/control characters in CDP URLs, capped incoming WebSocket messages at 4 MiB, tightened username field selectors, and switched `Network.setCookie` to host-only cookies via `url`.
+- **Stream masking & `PK01` v2 AAD bundle hardening**: blocked `--no-masking` for AI agents (`NO_MASKING_FORBIDDEN`), extended `SecretMasker` to scrub URL-encoded and Base64-encoded secrets (`len >= 8`), upgraded `PK01` bundles to `FORMAT_VERSION = 2` with AAD-authenticated `header + salt + nonce` (keeping v1 backward-compatible decryption) and a 50 MiB read cap, and added multi-entry pre-scan downgrade prompts plus strict `dict[str, str]` validation in `import_bundle` and `import_passkey`.
+
+### Added
+
+- **`--policy` flag on `passkey mcp add` (`passkey add`)**: supports `--policy allow|session|prompt` (defaulting net-new MCP server entries to `"allow"`, matching `passkey init`, with policy-downgrade protection on existing entries) and updated shell tab-completions (`passkey/completion.py`).
+
+### Fixed
+
+- **Wired `--fields` on `passkey entry clone`**: fixed the dead `--fields` flag so subset field cloning works end-to-end.
+- **Metadata lock race, policy-update TOCTOU & safe field-name validation**: guarded `_is_lock_stale()` against 0-byte lock creation windows, reloaded `policies.json` after Touch ID step-up in `set_entry_policy()` / `bulk_update_policies()`, switched `mount_env_fifo` upfront checks to `get_entry_meta()`, validated entry names inline in `_entry_edit_loop` rename prompts, and enforced safe field-name validation (`is_valid_field_name`) across creation, editing, and `fields_as_env()`.
+
 ## 0.11.0 (2026-12-01)
 
 ### Added

@@ -1,15 +1,18 @@
 """Real-time secret scrubbing for child-process stdout and stderr streams."""
 
+import base64
 import json
 from collections.abc import Iterable
+from urllib.parse import quote, quote_plus
 
 CONCEALED_TEXT = "<concealed by passkey>"
 CONCEALED_BYTES = CONCEALED_TEXT.encode("utf-8")
 MIN_SECRET_LEN = 4
+MIN_ENCODED_LEN = 8
 
 
 def build_secret_patterns(secret_values: Iterable[str]) -> list[bytes]:
-    """Build deduplicated byte patterns (raw + JSON-escaped) for secrets >= 4 chars.
+    """Build deduplicated byte patterns (raw, JSON-escaped, URL-encoded, Base64) for secrets.
 
     Sorted longest-first so longer secrets take precedence when one secret is a
     prefix of another.
@@ -25,6 +28,14 @@ def build_secret_patterns(secret_values: Iterable[str]) -> list[bytes]:
         escaped = escaped_str.encode("utf-8")
         if len(escaped) >= MIN_SECRET_LEN:
             seen.add(escaped)
+        if len(raw) >= MIN_ENCODED_LEN:
+            for url_enc in (quote(val, safe=""), quote_plus(val)):
+                url_bytes = url_enc.encode("ascii", errors="ignore")
+                if len(url_bytes) >= MIN_ENCODED_LEN and url_bytes != raw:
+                    seen.add(url_bytes)
+            b64_bytes = base64.b64encode(raw)
+            if len(b64_bytes) >= MIN_ENCODED_LEN:
+                seen.add(b64_bytes)
     return sorted(seen, key=len, reverse=True)
 
 

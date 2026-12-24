@@ -11,7 +11,7 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from .keychain import PasskeyError, get_entry, get_entry_meta, list_entries
+from .keychain import PasskeyError, get_entry_meta, list_entries
 from .mcp_config import (
     ADAPTERS,
     MCPConfigError,
@@ -267,10 +267,32 @@ def passkey_preflight_run(
         Secret-free preflight dictionary with ready, injected_env_vars,
         entries_missing, will_prompt_biometric, and remediation steps.
     """
+    from .hooks import is_sensitive_secret_path
     from .runner import preflight_run
 
     safe_env_files: list[str] = []
     for ef in env_files or []:
+        if is_sensitive_secret_path(ef):
+            return {
+                "ready": False,
+                "entries_requested": list(entries),
+                "entries_found": [],
+                "entries_missing": [],
+                "env_files": list(env_files or []),
+                "env_files_missing": [ef],
+                "references_checked": 0,
+                "references_valid": [],
+                "references_invalid": [],
+                "injected_env_vars": [],
+                "prompt_entries_without_lease": [],
+                "will_prompt_biometric": False,
+                "command": list(command) if command else None,
+                "command_executable_found": None,
+                "remediation": [
+                    f"Refusing to read sensitive secret file '{_sanitize(ef)}'. "
+                    "Pass '.env.passkey' or '.env.example' instead."
+                ],
+            }
         forbidden, resolved = _is_forbidden_system_path(ef)
         if forbidden:
             return {
@@ -522,11 +544,11 @@ def passkey_wrap_server(
         }
 
     try:
-        entry = get_entry(server_name)
+        entry_meta = get_entry_meta(server_name)
     except PasskeyError as e:
         return {"success": False, "message": f"Failed to access keychain: {e}"}
 
-    if entry is None:
+    if entry_meta is None:
         return {
             "success": False,
             "message": f"Passkey entry '{_sanitize(server_name)}' not found. Use passkey new first.",
@@ -597,7 +619,25 @@ def passkey_validate_references(file_path: str) -> dict:
     Returns:
         Dictionary with {"valid": bool, "checked": int, "missing": [...], "prompt_entries_without_lease": [...]}
     """
+    from .hooks import is_sensitive_secret_path
     from .references import validate_references_in_file
+
+    if is_sensitive_secret_path(file_path):
+        return {
+            "valid": False,
+            "checked": 0,
+            "missing": [
+                {
+                    "reference": "",
+                    "reason": (
+                        f"Refusing to read sensitive secret file '{_sanitize(file_path)}'. "
+                        "Pass '.env.passkey' or '.env.example' instead."
+                    ),
+                }
+            ],
+            "prompt_entries_without_lease": [],
+            "will_prompt_biometric": False,
+        }
 
     forbidden, resolved = _is_forbidden_system_path(file_path)
     if forbidden:

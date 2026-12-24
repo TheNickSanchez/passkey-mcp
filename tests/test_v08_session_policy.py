@@ -590,7 +590,7 @@ class TestZeroKeychainPolicyStore:
             bulk_res = json.loads(capsys.readouterr().out)
             assert bulk_res["updated_count"] == 11  # svc_0..svc_10 (svc_11 & mcp_bg excluded!)
             assert bulk_res["excluded_mcp"] == ["mcp_bg", "svc_11"]
-            assert policy_anchor_reads == 1
+            assert policy_anchor_reads == 2  # pre-prompt + post-Touch-ID TOCTOU reload (O(1))
             assert policy_anchor_writes == 1
 
         pol_path = get_policies_path()

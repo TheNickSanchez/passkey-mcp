@@ -170,7 +170,9 @@ def parse_dotenv_file(path: Path) -> dict[str, str]:
         key = key.strip()
         val = val.strip()
         if not key or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
-            raise PasskeyError(f"Invalid variable name '{key}' on line {line_no} in '{expanded}'")
+            raise PasskeyError(
+                f"Invalid variable name on line {line_no} in '{expanded.name}'"
+            )
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
             val = val[1:-1]
         elif " #" in val:

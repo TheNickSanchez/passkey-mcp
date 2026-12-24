@@ -250,6 +250,46 @@ def cmd_config(
         except ValueError as e:
             raise PasskeyError(f"Expected integer for '{normalized}', got '{value}'") from e
 
+    # Enforce asymmetric step-up auth & agent block on security-weakening config mutations
+    current_val = load_settings()[normalized]
+    weakening = (
+        (normalized == "require_auth" and bool(current_val) and not bool(parsed))
+        or (normalized == "mcp_write_tools" and not bool(current_val) and bool(parsed))
+        or (normalized == "mcp_browser_broker" and not bool(current_val) and bool(parsed))
+        or (
+            normalized == "agent_session_lease_ttl"
+            and isinstance(parsed, int)
+            and isinstance(current_val, int)
+            and parsed > current_val
+        )
+    )
+    if weakening:
+        from .audit import log_operation
+        from .auth import authenticate
+        from .interactive import is_untrusted_agent_caller
+
+        cli_key = normalized.replace("_", "-")
+        rem_cmd = f"passkey config {cli_key} {value}"
+        if is_untrusted_agent_caller():
+            log_operation("policy_denied", None, success=False)
+            raise PasskeyError(
+                f"Relaxing security setting '{cli_key}' ({current_val} -> {parsed}) "
+                "is forbidden for AI agents and headless '--no-input' sessions. "
+                f"Ask the user to run '{rem_cmd}' directly in their terminal.",
+                error_code="POLICY_DOWNGRADE_FORBIDDEN",
+                remediation_command=rem_cmd,
+            )
+        if not authenticate(
+            f"Passkey: relax security setting '{cli_key}' ({current_val} -> {parsed})"
+        ):
+            log_operation("policy_denied", None, success=False)
+            raise PasskeyError(
+                f"Authentication required to relax security setting '{cli_key}' "
+                f"({current_val} -> {parsed}). Authentication failed or was cancelled.",
+                error_code="BIOMETRIC_DENIED",
+                remediation_command=rem_cmd,
+            )
+
     set_setting(normalized, parsed)
     if json_output:
         print(json.dumps({"key": normalized, "value": parsed, "updated": True}, indent=2))

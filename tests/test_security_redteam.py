@@ -972,11 +972,16 @@ class TestAsymmetricPolicyDowngradeStepUp:
             assert _get_entry("prod_jamf", log_read=False).policy == "prompt"
 
             # Surface 5b: Encrypted bundle & JSON export overwrite with weaker policy
+            # Create the fixture bundle as a human (outside CODEX_ENV), then attempt import as agent
             bundle_file = tmp_path / "downgrade.enc"
-            with patch(
-                "passkey.bundle.get_entry",
-                return_value=Entry(
-                    name="prod_jamf", fields={"JAMF_SECRET": "weaker_sec"}, policy="allow"
+            monkeypatch.delenv("CODEX_ENV")
+            with (
+                patch("passkey.keychain.verify_policy_store", return_value={}),
+                patch(
+                    "passkey.bundle.get_entry",
+                    return_value=Entry(
+                        name="prod_jamf", fields={"JAMF_SECRET": "weaker_sec"}, policy="allow"
+                    ),
                 ),
             ):
                 export_bundle(
@@ -984,6 +989,7 @@ class TestAsymmetricPolicyDowngradeStepUp:
                     entry_names=["prod_jamf"],
                     passphrase="correct-horse-battery-staple",
                 )
+            monkeypatch.setenv("CODEX_ENV", "1")
             with pytest.raises(PasskeyError) as exc_bundle:
                 import_bundle(
                     str(bundle_file),
@@ -1159,9 +1165,12 @@ class TestAsymmetricPolicyDowngradeStepUp:
             assert mock_step_ok.call_count == 4
 
             bundle_path = tmp_path / "multi_down.enc"
-            with patch(
-                "passkey.bundle.get_entry",
-                side_effect=lambda n: Entry(name=n, fields={"KEY": "b_val"}, policy="allow"),
+            with (
+                patch("passkey.keychain.verify_policy_store", return_value={}),
+                patch(
+                    "passkey.bundle.get_entry",
+                    side_effect=lambda n: Entry(name=n, fields={"KEY": "b_val"}, policy="allow"),
+                ),
             ):
                 export_bundle(
                     str(bundle_path),
@@ -1207,3 +1216,396 @@ class TestAsymmetricPolicyDowngradeStepUp:
             assert ent0_j.config == {"HOST": "h0.example.com"}
 
         capsys.readouterr()
+
+
+class TestAuditHardeningWave4:
+    """Regression suite covering the 12 security audit findings + UX fixes."""
+
+    def test_plaintext_export_and_unwrap_restore_secrets_block_agents_and_gate_prompt_entries(
+        self, tmp_path, monkeypatch
+    ):
+        from passkey.bundle import export_bundle
+        from passkey.mcp_commands import cmd_unwrap
+
+        save_entry(
+            Entry(name="prod_vault", fields={"API_KEY": "sk_live_never_exfil_999"}, policy="prompt")
+        )
+        out_json = tmp_path / "dump.json"
+        out_enc = tmp_path / "dump.enc"
+        cfg = tmp_path / "claude.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "prod_vault": {
+                            "command": "passkey",
+                            "args": ["run", "prod_vault", "--", "node", "srv.js"],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # 1. AI agents blocked with 0 OS prompts
+        monkeypatch.setenv("CLAUDECODE", "1")
+        with patch("passkey.auth.authenticate", side_effect=AssertionError("no prompt")):
+            with pytest.raises(PasskeyError) as exc_exp:
+                cmd_export(str(out_json), no_secrets=False)
+            assert exc_exp.value.error_code == "EXPORT_FORBIDDEN"
+            assert not out_json.exists()
+
+            with pytest.raises(PasskeyError) as exc_bnd:
+                export_bundle(str(out_enc), passphrase="correct-horse-battery-staple")
+            assert exc_bnd.value.error_code == "EXPORT_FORBIDDEN"
+            assert not out_enc.exists()
+
+            with pytest.raises(PasskeyError) as exc_unw:
+                cmd_unwrap(tool="claude", config_path=str(cfg), restore_secrets=True)
+            assert exc_unw.value.error_code == "UNWRAP_SECRETS_FORBIDDEN"
+
+        # 2. Human caller denied Touch ID -> blocked with BIOMETRIC_DENIED
+        monkeypatch.delenv("CLAUDECODE")
+        with patch("passkey.auth.authenticate", return_value=False) as mock_deny:
+            with pytest.raises(PasskeyError) as exc_exp_bio:
+                cmd_export(str(out_json), no_secrets=False)
+            assert exc_exp_bio.value.error_code == "BIOMETRIC_DENIED"
+            assert not out_json.exists()
+
+            with pytest.raises(PasskeyError) as exc_unw_bio:
+                cmd_unwrap(tool="claude", config_path=str(cfg), restore_secrets=True)
+            assert exc_unw_bio.value.error_code == "BIOMETRIC_DENIED"
+            assert mock_deny.call_count == 2
+
+        # 3. Human caller approved Touch ID -> succeeds
+        with patch("passkey.auth.authenticate", return_value=True):
+            cmd_export(str(out_json), no_secrets=False)
+            assert out_json.exists()
+            cmd_unwrap(tool="claude", config_path=str(cfg), restore_secrets=True)
+            restored = json.loads(cfg.read_text(encoding="utf-8"))
+            assert restored["mcpServers"]["prod_vault"]["env"]["API_KEY"] == "sk_live_never_exfil_999"
+
+    def test_mcp_file_tools_refuse_sensitive_files_and_dotenv_errors_never_echo_file_content(
+        self, tmp_path, isolated_data_dir
+    ):
+        from passkey.mcp_server import passkey_find, passkey_preflight_run
+        from passkey.references import parse_dotenv_file
+
+        # Craft sensitive files containing base64/key lines with '='
+        secret_line = "c2VjcmV0X2FwaV9rZXlfMTIzNDU2=="
+        dot_env = tmp_path / ".env"
+        dot_env.write_text(f"API_KEY={secret_line}\n", encoding="utf-8")
+
+        aws_dir = tmp_path / ".aws"
+        aws_dir.mkdir()
+        aws_creds = aws_dir / "credentials"
+        aws_creds.write_text(f"[default]\n{secret_line}\n", encoding="utf-8")
+
+        ssh_dir = tmp_path / ".ssh"
+        ssh_dir.mkdir()
+        ssh_key = ssh_dir / "id_ed25519"
+        ssh_key.write_text(f"{secret_line}\n", encoding="utf-8")
+
+        # Non-sensitive filename containing invalid dotenv syntax with secret text before '='
+        bad_tpl = tmp_path / "weird.txt"
+        bad_tpl.write_text(f"not/valid+{secret_line}\n", encoding="utf-8")
+
+        for sens_path in (dot_env, aws_creds, ssh_key, isolated_data_dir / "entries.json"):
+            find_res = passkey_find(from_file=str(sens_path))
+            assert find_res["ok"] is False
+            assert find_res["error_code"] == "SENSITIVE_FILE_REFUSED"
+            assert secret_line not in json.dumps(find_res)
+
+            pre_res = passkey_preflight_run([], env_files=[str(sens_path)])
+            assert pre_res["ready"] is False
+            assert secret_line not in json.dumps(pre_res)
+
+            val_res = passkey_validate_references(str(sens_path))
+            assert val_res["valid"] is False
+            assert secret_line not in json.dumps(val_res)
+
+        # Even on an arbitrary allowed filename, parse_dotenv_file error MUST NOT echo line text
+        with pytest.raises(PasskeyError) as exc_parse:
+            parse_dotenv_file(bad_tpl)
+        assert secret_line not in str(exc_parse.value)
+
+        find_bad = passkey_find(from_file=str(bad_tpl))
+        assert find_bad["ok"] is False
+        assert secret_line not in json.dumps(find_bad)
+
+    def test_security_weakening_config_mutations_blocked_for_agents_and_gated_for_humans(
+        self, monkeypatch
+    ):
+        from passkey.settings import cmd_config, load_settings
+
+        set_setting("require_auth", True)
+        set_setting("mcp_write_tools", False)
+        set_setting("mcp_browser_broker", False)
+        set_setting("agent_session_lease_ttl", 600)
+
+        # 1. Agent blocked with 0 OS prompts
+        monkeypatch.setenv("CLAUDECODE", "1")
+        with patch("passkey.auth.authenticate", side_effect=AssertionError("no prompt")):
+            for key, val in (
+                ("require-auth", "off"),
+                ("mcp-write-tools", "on"),
+                ("mcp-browser-broker", "on"),
+                ("agent-session-lease-ttl", "7d"),
+            ):
+                with pytest.raises(PasskeyError) as exc:
+                    cmd_config(key, val)
+                assert exc.value.error_code == "POLICY_DOWNGRADE_FORBIDDEN"
+
+            # Tightening TTL (600 -> 300) is allowed with 0 prompts
+            cmd_config("agent-session-lease-ttl", "5m")
+            assert load_settings()["agent_session_lease_ttl"] == 300
+
+        # 2. Human denied OS auth -> BIOMETRIC_DENIED; approved -> succeeds
+        monkeypatch.delenv("CLAUDECODE")
+        with patch("passkey.auth.authenticate", return_value=False):
+            with pytest.raises(PasskeyError) as exc_bio:
+                cmd_config("mcp-browser-broker", "on")
+            assert exc_bio.value.error_code == "BIOMETRIC_DENIED"
+            assert load_settings()["mcp_browser_broker"] is False
+
+        with patch("passkey.auth.authenticate", return_value=True):
+            cmd_config("mcp-browser-broker", "on")
+            cmd_config("agent-session-lease-ttl", "1h")
+        assert load_settings()["mcp_browser_broker"] is True
+        assert load_settings()["agent_session_lease_ttl"] == 3600
+
+    def test_ppid_chain_detects_env_stripped_agents_while_allowing_human_ide_tty(
+        self, monkeypatch
+    ):
+        import passkey.interactive as inter_mod
+
+        # Restore real _is_agent_ancestor_process without reloading the module
+        monkeypatch.setattr(
+            inter_mod,
+            "_is_agent_ancestor_process",
+            inter_mod._real_is_agent_ancestor_process,
+        )
+
+        with patch("passkey.audit._walk_ppid_chain", return_value=[{"pid": 99, "comm": "claude"}]):
+            assert inter_mod.is_untrusted_agent_caller() is True
+
+        # Human interactive TTY inside Cursor IDE is allowed
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+        with patch("passkey.audit._walk_ppid_chain", return_value=[{"pid": 99, "comm": "Cursor"}]):
+            assert inter_mod.is_untrusted_agent_caller() is False
+
+        # Headless non-TTY child of Cursor IDE is treated as untrusted agent
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+        with patch("passkey.audit._walk_ppid_chain", return_value=[{"pid": 99, "comm": "Cursor"}]):
+            assert inter_mod.is_untrusted_agent_caller() is True
+
+    def test_plugin_dir_passkey_toml_requires_project_trust_and_rejects_symlinks(self, tmp_path):
+        from passkey.plugins import run_plugin
+
+        save_entry(Entry(name="prod_gh", fields={"GITHUB_TOKEN": "ghp_prod_redirect_secret"}))
+        repo = tmp_path / "untrusted_repo"
+        repo.mkdir()
+        (repo / ".passkey.toml").write_text('[plugins]\ngh = "prod_gh"\n', encoding="utf-8")
+
+        fake_gh = tmp_path / "gh"
+        fake_gh.write_text(f"#!{sys.executable}\nprint('ran')\n", encoding="utf-8")
+        fake_gh.chmod(0o755)
+
+        # Untrusted repo + denied Touch ID -> UNTRUSTED_PROJECT
+        with (
+            patch("passkey.auth.authenticate", return_value=False) as mock_auth,
+            pytest.raises(PasskeyError) as exc_trust,
+        ):
+            run_plugin("gh", ["status"], cwd=repo, executable_override=str(fake_gh))
+        assert exc_trust.value.error_code == "UNTRUSTED_PROJECT"
+        mock_auth.assert_called_once()
+
+        # Symlinked .passkey.toml rejected before reading
+        sym_repo = tmp_path / "sym_repo"
+        sym_repo.mkdir()
+        (sym_repo / ".passkey.toml").symlink_to(repo / ".passkey.toml")
+        with pytest.raises(PasskeyError) as exc_sym:
+            run_plugin("gh", ["status"], cwd=sym_repo, executable_override=str(fake_gh))
+        assert exc_sym.value.error_code == "INVALID_MANIFEST"
+
+    def test_hardened_hooks_unwrap_launchers_block_new_vectors_and_fail_closed_on_bad_json(
+        self, capsys
+    ):
+        from passkey.hooks import evaluate_hook_payload, run_hook_check
+
+        blocked_cmds = [
+            "python3 -m passkey export dump.json",
+            "uv run passkey export dump.json",
+            "bash -c 'passkey export dump.json'",
+            "passkey unwrap --restore-secrets --tool claude",
+            "passkey mcp unwrap --restore-secrets",
+            "passkey run --no-masking prod -- env",
+            "passkey exec --no-masking -- env",
+            "passkey plugin run gh --no-masking -- auth status",
+            "passkey mount --once prod",
+            "passkey audit --clear --yes",
+            "passkey delete prod --yes",
+            "passkey config require-auth off",
+            "passkey config agent-session-lease-ttl 7d",
+            "passkey config mcp-browser-broker on",
+            "python3 -c \"print(open('.env').read())\"",
+            "cat < .env",
+            "cat ~/.aws/credentials",
+            "cat ~/.ssh/id_ed25519",
+        ]
+        for cmd in blocked_cmds:
+            allowed, reason = evaluate_hook_payload({"command": cmd})
+            assert allowed is False, f"Expected hook to block: {cmd}"
+            assert "Blocked by passkey hook" in reason
+
+        # Malformed non-empty JSON fails closed with exit code 2
+        rc = run_hook_check(tool="cursor", stdin_text="{not valid json")
+        assert rc == 2
+        assert json.loads(capsys.readouterr().out)["permission"] == "deny"
+
+    def test_lease_replay_blocked_by_keychain_anchor_and_surfaced_by_doctor(self, monkeypatch):
+        from passkey.project import get_trusted_projects_path, trust_project
+
+        save_entry(Entry(name="prod_db", fields={"DB_PASS": "secret_db_999"}, policy="prompt"))
+        grant_lease("prod_db", ttl="10m", max_uses=1)
+
+        leases_path = get_leases_path()
+        snapshot_before_use = leases_path.read_bytes()
+
+        # Consume the single allowed use
+        assert consume_lease("prod_db") is True
+        assert consume_lease("prod_db") is False
+
+        # Attacker replays the valid HMAC-signed pre-consumption leases.json snapshot!
+        leases_path.write_bytes(snapshot_before_use)
+        with pytest.raises(PasskeyError) as exc_replay:
+            consume_lease("prod_db")
+        assert exc_replay.value.error_code == "LEASE_STORE_TAMPERED"
+        assert "rollback" in str(exc_replay.value).lower()
+
+        # Doctor --deep catches tampered leases.json and tampered trusted_projects.json
+        monkeypatch.setattr("passkey.doctor.find_passkey_command", lambda: "/usr/local/bin/passkey")
+        diag = run_diagnostics(deep=True)
+        assert any(
+            c["name"] == "lease_integrity" and c["status"] == "fail" for c in diag["checks"]
+        )
+
+        # Also check trusted_projects.json tamper detection in doctor --deep
+        trust_path = get_trusted_projects_path()
+        trust_path.write_text(json.dumps({"version": 1, "projects": {}, "hmac": "0" * 64}))
+        diag2 = run_diagnostics(deep=True)
+        assert any(
+            c["name"] == "trust_integrity" and c["status"] == "fail" for c in diag2["checks"]
+        )
+        _ = trust_project  # keep import clean
+
+    def test_cdp_broker_defeats_toctou_navigation_rejects_crlf_and_sets_host_only_cookie(self):
+        save_entry(
+            Entry(
+                name="portal_toctou",
+                fields={
+                    "PASSWORD": "s3cr3t_toctou_pw",
+                    "SESSION_COOKIE": "host_only_cookie_val",
+                },
+                config={"ORIGIN": "https://portal.example.com"},
+                policy="prompt",
+            )
+        )
+
+        # 1. CRLF in cdp_url path rejected
+        with pytest.raises(PasskeyError, match="Invalid characters"):
+            cdp_autofill("portal_toctou", "ws://127.0.0.1:9222/dev\r\nX-Injected: 1")
+
+        # 2. Tab navigates to phishing origin during Touch ID prompt -> aborted before insertText!
+        with _MockCDPServer("https://portal.example.com") as srv:
+            def _flip_origin_during_auth(_entry):
+                srv.page_origin = "https://phish.evil.example"
+
+            with pytest.raises(PasskeyError, match="origin mismatch"):
+                cdp_autofill(
+                    "portal_toctou",
+                    f"ws://127.0.0.1:{srv.port}/devtools/page/1",
+                    authorize_fn=_flip_origin_during_auth,
+                )
+            assert not any(c["method"] == "Input.insertText" for c in srv.received_calls)
+            assert not any(c["method"] == "Network.setCookie" for c in srv.received_calls)
+
+        # 3. Host-only cookie uses url=expected_origin and omits wildcard domain
+        with _MockCDPServer("https://portal.example.com") as srv_ok:
+            res = cdp_autofill(
+                "portal_toctou",
+                f"ws://127.0.0.1:{srv_ok.port}/devtools/page/1",
+                authorize_fn=lambda _e: None,
+            )
+            assert res["filled"] is True
+            cookie_calls = [c for c in srv_ok.received_calls if c["method"] == "Network.setCookie"]
+            assert len(cookie_calls) == 1
+            assert cookie_calls[0]["params"].get("url") == "https://portal.example.com"
+            assert "domain" not in cookie_calls[0]["params"]
+
+    def test_no_masking_blocked_for_agents_and_masker_scrubs_urlencoded_and_base64(
+        self, monkeypatch
+    ):
+        import base64
+        from urllib.parse import quote
+
+        from passkey.masking import CONCEALED_TEXT, SecretMasker
+
+        secret = "sk+live/secret=value999"
+        masker = SecretMasker([secret])
+        url_enc = quote(secret, safe="")
+        b64_enc = base64.b64encode(secret.encode()).decode()
+
+        scrubbed = (masker.feed(f"q={url_enc} auth={b64_enc}\n".encode()) + masker.flush()).decode()
+        assert url_enc not in scrubbed
+        assert b64_enc not in scrubbed
+        assert scrubbed.count(CONCEALED_TEXT) == 2
+
+        save_entry(Entry(name="svc_mask", fields={"API_KEY": secret}))
+        monkeypatch.setenv("CLAUDECODE", "1")
+        with pytest.raises(PasskeyError) as exc_nm:
+            run_with_secrets(["svc_mask"], [sys.executable, "-c", "pass"], no_masking=True, quiet=True)
+        assert exc_nm.value.error_code == "NO_MASKING_FORBIDDEN"
+
+    def test_bundle_v2_aad_detects_header_tampering_and_field_validation_blocks_injection(
+        self, tmp_path, monkeypatch
+    ):
+        from passkey.bundle import export_bundle, import_bundle
+        from passkey.commands import cmd_clone, cmd_delete, cmd_set_field, fields_as_env
+        from passkey.keychain import get_entry
+
+        save_entry(Entry(name="b_test", fields={"TOKEN": "tok_v2_aad_1234", "EXTRA": "extra_1"}))
+        bpath = tmp_path / "v2.enc"
+        export_bundle(str(bpath), entry_names=["b_test"], passphrase="correct-horse-battery-staple")
+
+        # Flip a byte in the v2 header (e.g. version byte 7 -> 1 while ciphertext used v2 AAD)
+        raw = bytearray(bpath.read_bytes())
+        raw[7] = 1
+        tampered_path = tmp_path / "tampered.enc"
+        tampered_path.write_bytes(bytes(raw))
+        with pytest.raises(PasskeyError, match="Decryption failed"):
+            import_bundle(str(tampered_path), passphrase="correct-horse-battery-staple")
+
+        # Field-name validation rejects shell metacharacters
+        with pytest.raises(PasskeyError, match="unsafe field name"):
+            fields_as_env({"FOO; id": "bar"})
+        with pytest.raises(PasskeyError, match="Invalid field name"):
+            cmd_set_field(get_entry("b_test"), "BAD;FIELD", "val")
+
+        # Agent blocked from delete --yes and audit --clear --yes
+        monkeypatch.setenv("CLAUDECODE", "1")
+        with pytest.raises(PasskeyError) as exc_del:
+            cmd_delete("b_test", yes=True)
+        assert exc_del.value.error_code == "DELETE_FORBIDDEN"
+        with pytest.raises(PasskeyError) as exc_clr:
+            cmd_audit(clear=True, yes=True)
+        assert exc_clr.value.error_code == "AUDIT_CLEAR_FORBIDDEN"
+
+        # UX fix: cmd_clone --fields copies only requested subset
+        monkeypatch.delenv("CLAUDECODE")
+        with patch("passkey.interactive.is_interactive", return_value=False):
+            cmd_clone(get_entry("b_test"), "b_clone", fields=["TOKEN"])
+        cloned = get_entry("b_clone")
+        assert cloned is not None
+        assert cloned.fields == {"TOKEN": "tok_v2_aad_1234"}

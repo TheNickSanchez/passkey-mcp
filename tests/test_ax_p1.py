@@ -278,7 +278,10 @@ class TestRemainingCliJsonOutputs:
         cfg_all = json.loads(capsys.readouterr().out)
         assert cfg_all["mcp_browser_broker"] is False
 
-        with patch.object(sys, "argv", ["passkey", "config", "mcp-browser-broker", "on", "--json"]):
+        with (
+            patch("passkey.auth.authenticate", return_value=True),
+            patch.object(sys, "argv", ["passkey", "config", "mcp-browser-broker", "on", "--json"]),
+        ):
             main()
         cfg_upd = json.loads(capsys.readouterr().out)
         assert cfg_upd == {"key": "mcp_browser_broker", "value": True, "updated": True}

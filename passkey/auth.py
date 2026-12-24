@@ -11,15 +11,13 @@ Security & Architecture Notes:
   ``ctypes`` + ``libobjc.A.dylib``. This triggers native Touch ID, Apple Watch,
   or macOS device-password dialogs via ``coreauthd`` even from headless stdio
   MCP child processes that have no controlling TTY and without requiring ``sudo``.
-- When ``LAContext`` is unavailable (e.g., headless SSH without a GUI session or
-  when ``PASSKEY_DISABLE_LACONTEXT=1`` is set in CI), macOS falls back to
-  ``sudo -v``.
+- When ``LAContext`` is unavailable (e.g., headless SSH without a GUI session),
+  macOS falls back to ``sudo -k -v`` (invalidating cached sudo credentials).
 - Linux uses ``pkexec`` (PolicyKit GUI dialog) with a ``getpass`` + ``sudo -S``
   fallback. Windows remains a documented no-op relying on Credential Manager ACLs.
 """
 
 import ctypes
-import os
 import subprocess
 import sys
 import threading
@@ -31,22 +29,13 @@ from .keychain import PasskeyError
 _LA_POLICY_DEVICE_OWNER_AUTH = 2
 
 
-def _lacontext_enabled() -> bool:
-    """Return True unless LAContext has been explicitly disabled (e.g. in test suites)."""
-    return os.environ.get("PASSKEY_DISABLE_LACONTEXT", "").strip() not in (
-        "1",
-        "true",
-        "yes",
-    )
-
-
 def is_lacontext_available() -> bool:
     """Return True when macOS LocalAuthentication (Touch ID / Watch / passcode) can be evaluated.
 
     Non-interactive capability check: queries ``canEvaluatePolicy:error:`` only
     and never triggers a Touch ID or password prompt.
     """
-    if sys.platform != "darwin" or not _lacontext_enabled():
+    if sys.platform != "darwin":
         return False
 
     try:
@@ -251,15 +240,14 @@ def _evaluate_lacontext(reason: str, timeout: float = 120.0) -> bool | None:
 
 
 def _authenticate_macOS(reason: str = "Authenticate to access secrets") -> bool:
-    """Trigger macOS authentication via LocalAuthentication (Touch ID / Watch) or sudo -v."""
-    if _lacontext_enabled():
-        la_result = _evaluate_lacontext(reason)
-        if la_result is not None:
-            return la_result
+    """Trigger macOS authentication via LocalAuthentication (Touch ID / Watch) or sudo -k -v."""
+    la_result = _evaluate_lacontext(reason)
+    if la_result is not None:
+        return la_result
 
     try:
         result = subprocess.run(
-            ["sudo", "-v"],
+            ["sudo", "-k", "-v"],
             capture_output=True,
             text=True,
             timeout=120,
@@ -304,7 +292,7 @@ def _authenticate_sudo_fallback() -> bool:
     try:
         password = getpass.getpass("Admin password required: ")
         result = subprocess.run(
-            ["sudo", "-S", "true"],
+            ["sudo", "-k", "-S", "true"],
             input=password + "\n",
             capture_output=True,
             text=True,

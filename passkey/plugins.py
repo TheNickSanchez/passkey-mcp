@@ -158,6 +158,11 @@ def _find_dir_plugin_binding(cli_name: str, start_dir: Path) -> tuple[str, Path]
     home = Path.home().resolve()
     while True:
         candidate = curr / ".passkey.toml"
+        if candidate.is_symlink():
+            raise PasskeyError(
+                f"Refusing symlinked project manifest: '{candidate}'",
+                error_code="INVALID_MANIFEST",
+            )
         if candidate.is_file():
             mapping = _parse_passkey_toml_plugins(candidate)
             if cli_name in mapping:
@@ -309,6 +314,13 @@ def init_plugin(
         root = (project_dir or Path.cwd()).expanduser().resolve()
         toml_path = _write_passkey_toml_plugin(root, cli_name, chosen_entry)
         sh_path = _write_shell_wrappers(active_clis)
+        from .interactive import can_prompt_interactively
+        from .project import _record_project_trust, discover_project_manifest
+
+        if can_prompt_interactively():
+            manifest = discover_project_manifest(root)
+            if manifest is not None:
+                _record_project_trust(manifest)
         log_operation("plugin_init", chosen_entry, details={"mode": f"dir:{cli_name}"})
         return {
             "cli": cli_name,
@@ -392,9 +404,26 @@ def run_plugin(
             error_code="INVALID_USAGE",
         )
 
+    if no_masking:
+        from .interactive import is_untrusted_agent_caller
+
+        if is_untrusted_agent_caller():
+            log_operation("policy_denied", entry_name, success=False)
+            raise PasskeyError(
+                "'--no-masking' is forbidden for AI agents and headless '--no-input' sessions.",
+                error_code="NO_MASKING_FORBIDDEN",
+            )
+
     resolved_entry_name = entry_name
     if not resolved_entry_name:
-        resolved_entry_name, _ = resolve_plugin_entry(cli_name, cwd=cwd)
+        resolved_entry_name, source = resolve_plugin_entry(cli_name, cwd=cwd)
+        if source.startswith("dir (") and source.endswith(")"):
+            from .project import discover_project_manifest, ensure_project_trusted
+
+            toml_path = Path(source[len("dir (") : -1])
+            manifest = discover_project_manifest(toml_path.parent)
+            if manifest is not None:
+                ensure_project_trusted(manifest)
 
     entry = get_entry(resolved_entry_name)
     if entry is None:

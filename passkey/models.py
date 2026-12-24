@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 ENTRY_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+FIELD_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$")
 RESERVED_NAMES = frozenset(
     {
         "__entries__",
@@ -28,6 +29,15 @@ POLICY_RANK: dict[str, int] = {
 def is_policy_downgrade(baseline: str, candidate: str) -> bool:
     """Return True if candidate relaxes access controls relative to baseline."""
     return POLICY_RANK.get(candidate, 0) < POLICY_RANK.get(baseline, 0)
+
+
+def is_valid_field_name(name) -> bool:
+    """Return True if name is a safe field/env-var key (no whitespace or shell metacharacters)."""
+    return (
+        isinstance(name, str)
+        and ".." not in name
+        and bool(FIELD_NAME_PATTERN.match(name))
+    )
 
 
 def is_valid_name(name) -> bool:

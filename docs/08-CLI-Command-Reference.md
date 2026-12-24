@@ -27,7 +27,6 @@ Complete reference for every `passkey` command, subcommand group, flag, setting,
 | `PASSKEY_ALLOW_INTERACTIVE=1` | Overrides automatic headless fail-fast inside detected AI agent PTY environments (`CLAUDECODE`, `CURSOR_AGENT`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `CODEX_ENV`, `OPENAI_CODEX`). Never overrides `POLICY_DOWNGRADE_FORBIDDEN` on policy relaxations. |
 | `PASSKEY_DATA_DIR=<path>` | Overrides platform data directory (`~/Library/Application Support/passkey` on macOS, `~/.config/passkey` on Linux, `%APPDATA%\passkey` on Windows). |
 | `PASSKEY_AUDIT_LOG=<path>` | Overrides audit log path (defaults to `<data_dir>/audit.log`). |
-| `PASSKEY_DISABLE_LACONTEXT=1` | Skips macOS `LocalAuthentication.framework` Touch ID dialog and falls back to `sudo -v`. |
 | `PASSKEY_PLUGIN_<CLI>=<entry>` | Session-scoped entry override for `passkey plugin run <cli>` (e.g., `PASSKEY_PLUGIN_GH=github_work`). |
 
 ### Exit Codes
@@ -98,10 +97,10 @@ Every subcommand below can be invoked either as `passkey entry <subcommand>` or 
 | :--- | :--- | :--- |
 | `passkey [mcp] init` | `[--tool <name>] [--config <path>] [--dry-run] [--force] [--include-all] [--backup <path>] [--policy allow\|session\|prompt] [-y\|--yes]` | Migrate plaintext MCP server env secrets into OS keychain and wrap configs (`0o600` backup in `<data_dir>/backups/`; defaults wrapped servers to `policy = allow` for headless IDE startup unless `--policy` is passed). |
 | `passkey [mcp] status` | `[--tool <name>] [--json]` | Report `secured`, `exposed`, `partial`, or `no_secrets` status across all detected AI tools. |
-| `passkey [mcp] doctor` | `[--deep] [--json]` | Run keychain, `PATH`, MCP config, backup, rotation age (`--deep`), and audit integrity (`--deep`) checks. |
+| `passkey [mcp] doctor` | `[--deep] [--json]` | Run keychain, `PATH`, MCP config, backup, rotation age (`--deep`), and HMAC integrity (`--deep`: `policies.json`, `leases.json`, `trusted_projects.json`, `audit.log`) checks. |
 | `passkey [mcp] servers` | `[--tool <name>] [--json]` | List configured MCP servers across detected AI clients. |
-| `passkey [mcp] add` | `<server> [--tool <name>] [--fields <F...>]` | Add or update keychain credentials for an MCP server interactively. |
-| `passkey [mcp] unwrap` | `[--tool <name>] [--server <srv>] [--config <path>] [--restore-secrets] [--dry-run]` | Unwrap `passkey run` MCP configs back to original inline commands. |
+| `passkey [mcp] add` | `<server> [--tool <name>] [--fields <F...>] [--policy allow\|session\|prompt]` | Add or update keychain credentials for an MCP server interactively (defaults new entries to `policy = allow` unless `--policy` is passed). |
+| `passkey [mcp] unwrap` | `[--tool <name>] [--server <srv>] [--config <path>] [--restore-secrets] [--dry-run]` | Unwrap `passkey run` MCP configs back to original inline commands (`--restore-secrets` requires interactive human CLI + OS auth for protected entries). |
 | `passkey mcp-serve` | *(none)* | Start the FastMCP stdio server (same entrypoint as `passkey-mcp-server`). |
 | `passkey hook install` | `--tool claude\|cursor\|gemini\|all [--project-dir <dir>] [--with-skill]` | Non-destructively install pre-execution secret-protection hooks (and optional skill files). |
 | `passkey hook check` | `[--tool claude\|cursor\|gemini]` | Evaluate a hook JSON payload from `stdin` (exits `0` if allowed, `2` if blocked). |
@@ -117,7 +116,7 @@ Every subcommand below can be invoked either as `passkey entry <subcommand>` or 
 
 | Command | Flags & Arguments | Description |
 | :--- | :--- | :--- |
-| `passkey export` | `<file> [--entries <E...>] [--no-secrets] [--encrypt]` | Export entries to `0o600` JSON or an `AES-256-GCM` + `Scrypt` encrypted bundle (`--encrypt`). |
+| `passkey export` | `<file> [--entries <E...>] [--no-secrets] [--encrypt]` | Export entries to `0o600` JSON or a `PK01` v2 AAD-authenticated `AES-256-GCM` + `Scrypt` encrypted bundle (`--encrypt`). Secret-bearing exports block AI agents and enforce OS auth for protected entries. |
 | `passkey import` | `<file> [--mode auto\|passkey\|csv\|chrome] [--decrypt] [--dry-run] [--filter <prefix>] [--insecure]` | Import entries from JSON, encrypted bundle (`--decrypt`), CSV, or Chrome export. |
 | `passkey share` | `[entry] [fields...] [-f\|--fields <F...>] [-o\|--output <file>] [--shared-by <name>] [--no-passphrase \| --prompt-passphrase] [--no-copy]` | Fuzzy-resolve an entry, optionally filter fields, and copy a compact AAD-authenticated `pk1:...` token (`120s` auto-clear; `60s` with `--no-passphrase`) + 8-word passphrase (or write a `PK01` `.enc` file with `-o`). |
 | `passkey upload` | `[file] [--as <name>] [--mode ask\|skip\|overwrite\|merge]` | Interactively paste a `pk1:...` token (or decrypt a `.enc` file), preview masked fields, resolve collisions, and save to the OS keychain (net-new entries with default `allow` policy inherit `default-policy`). Refuses `pk1:` tokens in CLI `argv`. |

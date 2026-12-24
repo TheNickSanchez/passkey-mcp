@@ -234,7 +234,11 @@ def _dispatch_command(command: str | None, parser, args) -> None:
     elif command == "clone":
         _require_auth("clone entries")
         source = resolve_entry(args.source, "Select entry to clone", fuzzy=False)
-        commands.cmd_clone(source, getattr(args, "dest", None))
+        commands.cmd_clone(
+            source,
+            getattr(args, "dest", None),
+            fields=getattr(args, "fields", None),
+        )
     elif command == "set-field":
         require_interactive(
             "passkey set-field",
@@ -490,6 +494,12 @@ def _dispatch_command(command: str | None, parser, args) -> None:
             print(f"Encrypted bundle saved: {result}")
             print(f"  Contains {len(args.entries) if args.entries else 'all'} entries")
         else:
+            if not args.no_secrets:
+                require_interactive(
+                    "passkey export",
+                    human_command=f"passkey export {args.file}",
+                    alternative=f"passkey export {args.file} --no-secrets",
+                )
             _require_auth("export secrets")
             commands.cmd_export(args.file, entries=args.entries, no_secrets=args.no_secrets)
     elif command == "import":
@@ -621,6 +631,13 @@ def _dispatch_command(command: str | None, parser, args) -> None:
 
         cmd_rotate(entry.name, field_arg, touch_only=touch_only)
     elif command == "unwrap":
+        if args.restore_secrets and not args.dry_run:
+            require_interactive(
+                "passkey unwrap --restore-secrets",
+                human_command="passkey unwrap --restore-secrets",
+                alternative="passkey unwrap --dry-run",
+            )
+            _require_auth("restore secrets to plaintext config")
         mcp_commands.cmd_unwrap(
             tool=args.tool,
             server=args.server,
@@ -690,6 +707,7 @@ def _dispatch_command(command: str | None, parser, args) -> None:
             server=args.server,
             tool=getattr(args, "tool", None),
             fields=args.fields or None,
+            policy=getattr(args, "policy", None),
         )
     else:
         handle_onboarding_or_help(parser)

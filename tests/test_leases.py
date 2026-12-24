@@ -25,8 +25,7 @@ from passkey.runner import run_with_secrets
 class TestMacOSLAContextFallback:
     """Tests for LAContext preference and sudo -v fallback when LAContext is unavailable."""
 
-    def test_uses_lacontext_when_enabled_and_available(self, monkeypatch):
-        monkeypatch.setenv("PASSKEY_DISABLE_LACONTEXT", "0")
+    def test_uses_lacontext_when_enabled_and_available(self):
         with (
             patch("passkey.auth._evaluate_lacontext", return_value=True) as mock_la,
             patch("passkey.auth.subprocess.run") as mock_sudo,
@@ -35,8 +34,7 @@ class TestMacOSLAContextFallback:
         mock_la.assert_called_once_with("Approve prod deploy")
         mock_sudo.assert_not_called()
 
-    def test_falls_back_to_sudo_when_lacontext_returns_none(self, monkeypatch):
-        monkeypatch.setenv("PASSKEY_DISABLE_LACONTEXT", "0")
+    def test_falls_back_to_sudo_when_lacontext_returns_none(self):
         with (
             patch("passkey.auth._evaluate_lacontext", return_value=None),
             patch("passkey.auth.subprocess.run") as mock_sudo,

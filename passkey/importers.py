@@ -147,7 +147,7 @@ def import_passkey(
         raise PasskeyError("Invalid passkey export file (missing 'entries')")
 
     entries = data["entries"]
-    if not entries:
+    if not isinstance(entries, list) or not entries:
         print("No entries in export file")
         return
 
@@ -156,16 +156,70 @@ def import_passkey(
     if dry_run:
         print("[Dry run mode]\n")
 
+    from .bundle import _validate_str_dict
+    from .models import POLICY_RANK
+
+    # Pre-scan all entries to enforce a single accurate downgrade prompt covering all affected entries
+    if mode == "overwrite" and not dry_run:
+        downgraded_imports: list[tuple[str, str, str]] = []
+        for entry_data in entries:
+            if not isinstance(entry_data, dict):
+                continue
+            name = entry_data.get("name")
+            fields = _validate_str_dict(entry_data.get("fields", {}))
+            if not name or not fields or not is_valid_name(name):
+                continue
+            if all(v == "***" for v in fields.values()):
+                continue
+            existing = get_entry(name)
+            raw_pol = entry_data.get("policy")
+            if (
+                existing is not None
+                and isinstance(raw_pol, str)
+                and raw_pol in VALID_POLICIES
+                and is_policy_downgrade(existing.policy, raw_pol)
+            ):
+                downgraded_imports.append((name, existing.policy, raw_pol))
+        if downgraded_imports:
+            from .auth import authorize_policy_change
+
+            strictest_base = max(
+                (base for _, base, _ in downgraded_imports),
+                key=lambda p: POLICY_RANK.get(p, 0),
+            )
+            weakest_target = min(
+                (tgt for _, _, tgt in downgraded_imports),
+                key=lambda p: POLICY_RANK.get(p, 0),
+            )
+            target_label = (
+                f"entry '{downgraded_imports[0][0]}'"
+                if len(downgraded_imports) == 1
+                else f"{len(downgraded_imports)} entries"
+            )
+            authorize_policy_change(
+                strictest_base,
+                weakest_target,
+                target_label=target_label,
+                entry_name=downgraded_imports[0][0] if len(downgraded_imports) == 1 else None,
+                remediation_command=f"passkey import {file_path} --mode {mode}",
+            )
+
     created = 0
     updated = 0
     skipped = 0
-    downgrade_state: dict[str, bool] = {"approved": False}
+    downgrade_state: dict[str, bool] = {"approved": True}
 
     for entry_data in entries:
+        if not isinstance(entry_data, dict):
+            skipped += 1
+            continue
         name = entry_data.get("name")
-        fields = entry_data.get("fields", {})
+        fields = _validate_str_dict(entry_data.get("fields", {}))
+        raw_cfg = entry_data.get("config")
+        config = _validate_str_dict(raw_cfg if raw_cfg is not None else {})
 
-        if not name or not fields:
+        if not name or not fields or config is None:
+            skipped += 1
             continue
 
         # Skip if fields are masked
@@ -174,7 +228,6 @@ def import_passkey(
             skipped += 1
             continue
 
-        raw_cfg = entry_data.get("config")
         raw_pol = entry_data.get("policy")
         processed, status = _handle_existing(
             name,
@@ -183,7 +236,7 @@ def import_passkey(
             "import",
             dry_run,
             incoming_policy=raw_pol if isinstance(raw_pol, str) else None,
-            incoming_config=raw_cfg if isinstance(raw_cfg, dict) else None,
+            incoming_config=config,
             remediation_command=f"passkey import {file_path} --mode {mode}",
             downgrade_state=downgrade_state,
         )

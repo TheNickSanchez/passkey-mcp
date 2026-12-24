@@ -28,7 +28,7 @@ class TestAuthenticateMacOS:
         with patch("passkey.auth.subprocess.run", return_value=_run_result(0)) as mock_run:
             assert _authenticate_macOS() is True
         mock_run.assert_called_once_with(
-            ["sudo", "-v"], capture_output=True, text=True, timeout=120
+            ["sudo", "-k", "-v"], capture_output=True, text=True, timeout=120
         )
 
     def test_failure(self):
@@ -142,13 +142,9 @@ class TestRequireAuth:
 
 
 class TestIsLAContextAvailable:
-    def test_false_when_disabled_or_non_darwin(self, monkeypatch):
+    def test_false_when_non_darwin_or_framework_missing(self, monkeypatch):
         from passkey.auth import is_lacontext_available
 
-        # Disabled via PASSKEY_DISABLE_LACONTEXT=1 (default in conftest)
-        assert is_lacontext_available() is False
-
-        monkeypatch.setenv("PASSKEY_DISABLE_LACONTEXT", "0")
         monkeypatch.setattr(sys, "platform", "linux")
         assert is_lacontext_available() is False
 
@@ -171,7 +167,6 @@ class TestIsLAContextAvailable:
 
         from passkey.auth import _LA_POLICY_DEVICE_OWNER_AUTH, is_lacontext_available
 
-        monkeypatch.setenv("PASSKEY_DISABLE_LACONTEXT", "0")
         monkeypatch.setattr(sys, "platform", "darwin")
 
         fake_objc = MagicMock()
