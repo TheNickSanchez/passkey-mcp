@@ -598,6 +598,45 @@ def ask_select(
     return q.ask()
 
 
+def ask_checkbox(
+    prompt: str,
+    *,
+    choices: list,
+    instruction: str | None = None,
+    use_jk_keys: bool = False,
+    escape_value: object = _CANCEL,
+):
+    """Run ``questionary.checkbox`` with clean ``Esc`` cancellation support.
+
+    Compatible with unit tests that patch ``questionary.checkbox`` with a mock.
+    """
+    kwargs: dict[str, object] = {
+        "choices": choices,
+        "style": PASSKEY_STYLE,
+        "use_jk_keys": use_jk_keys,
+    }
+    if instruction is not None:
+        kwargs["instruction"] = instruction
+
+    q = questionary.checkbox(prompt, **kwargs)
+    app = getattr(q, "application", None)
+    kb = getattr(app, "key_bindings", None)
+    if app is not None and kb is not None and hasattr(kb, "add"):
+        try:
+            from prompt_toolkit.keys import Keys
+
+            if isinstance(getattr(app, "ttimeoutlen", None), (int, float)):
+                app.ttimeoutlen = 0.05
+
+            @kb.add(Keys.Escape)
+            def _on_escape(event):
+                event.app.exit(result=escape_value)
+        except Exception:
+            pass
+
+    return q.ask()
+
+
 def select_entry(
     prompt: str = "Select an entry",
     filter_prefix: str | None = None,
